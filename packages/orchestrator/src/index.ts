@@ -1,0 +1,4 @@
+// Orchestrator: watches issues, follows the team's workflow, and starts and stops agent jobs.
+// Plain code, no AI. Holds the GitHub App key and the signing key.
+
+export {};

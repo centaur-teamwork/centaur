@@ -1,0 +1,52 @@
+# Architecture
+
+Centaur is a software development factory where people and AI agents work together. Each GitHub issue moves
+through the team's own workflow, step by step: agents draft, build and review; people decide, approve and
+merge.
+
+## Components
+
+Centaur runs on the team's Kubernetes cluster and has four components:
+
+| Component | Does | Holds |
+|---|---|---|
+| **Orchestrator** | Watches issues, follows the workflow, starts and stops agent jobs. Plain code, no AI. | The GitHub App key and the signing key |
+| **Agent job** | Runs one step: the Pi coding agent with one role's instructions. | Its own short-lived GitHub token and model access |
+| **AI proxy** | Passes model requests to the provider and adds the key. | The model key |
+| **Egress proxy** | Lets agents reach only GitHub and the hosts the team allows. | Nothing |
+
+## Rules that don't change
+
+Every design choice is checked against three principles: harmony, not competition; humans steer; agents augment.
+
+- Only people approve and merge.
+- The issue is the record: there is no database.
+- The App, signing and model keys never enter an agent's job.
+- The team's workflow and roles live in `.centaur/`, read from the default branch only.
+
+## Stack
+
+TypeScript on Node.js, in one repository. Installed with a Helm chart.
+
+## Where things are
+
+| Folder | Holds |
+|---|---|
+| `packages/orchestrator`, `packages/agent-job`, `packages/ai-proxy`, `packages/egress-proxy` | One package per component: code in `src/`, unit tests in `tests/` |
+| `prompts/` | The instructions Centaur gives agents itself: the preamble and the retrospective. Until the orchestrator is built, [the notes there](../prompts/README.md) say how it must run them. |
+| `templates/` | The default workflow, roles and settings a team starts from |
+| `docs/` | This page, the [format of the `.centaur/` files](centaur-files.md) and [how to write roles](writing-roles.md) |
+
+## Building and testing
+
+- `npm ci`, then `npm run typecheck` and `npm test`. CI runs the same commands.
+- Every change in behaviour comes with unit tests in the `tests/` folder of the component it changes.
+- A dependency is added to the component that uses it, at an exact version.
+
+## Keeping this page true
+
+A change that alters anything here updates this page in the same pull request.
+
+A change that builds something described in `prompts/README.md` removes that note in the same pull request, and
+moves any rule teams need to know into `docs/`. The change that removes the last note deletes the file and the
+mentions of it on this page.

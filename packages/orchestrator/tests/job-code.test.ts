@@ -26,6 +26,15 @@ describe("jobCode", () => {
   test("ambiguous splits give different codes", () => {
     expect(jobCode(KEY, "centaur/acme/shop", 12, 3)).not.toBe(jobCode(KEY, "centaur/acme/sho", 12, 3));
     expect(jobCode(KEY, "centaur/acme/shop", 12, 3)).not.toBe(jobCode(KEY, "centaur/acme/sho", 112, 3));
+    expect(jobCode(KEY, REPO, 1, 23)).not.toBe(jobCode(KEY, REPO, 12, 3));
+  });
+
+  test("invalid issue or comment IDs throw", () => {
+    for (const bad of [NaN, Infinity, -Infinity, 1.5, 0, -0, -1, 2 ** 53]) {
+      expect(() => jobCode(KEY, REPO, bad, 3)).toThrow();
+      expect(() => jobCode(KEY, REPO, 12, bad)).toThrow();
+      expect(() => checkJobCode(KEY, REPO, bad, 3, "0".repeat(32))).toThrow();
+    }
   });
 
   test("a 31-byte key throws; 32 bytes is fine", () => {

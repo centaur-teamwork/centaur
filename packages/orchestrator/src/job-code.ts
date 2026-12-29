@@ -3,6 +3,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 const MIN_KEY_BYTES = 32;
 const CODE_PATTERN = /^[0-9a-f]{32}$/;
 
+function assertId(name: string, value: number): void {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${name} must be a safe integer greater than 0, got ${value}`);
+  }
+}
+
 /**
  * The one-time job code: the first 128 bits (32 lowercase hex characters) of
  * HMAC-SHA256 over the repository, issue number and handoff comment ID.
@@ -20,6 +26,8 @@ export function jobCode(
   if (key.length < MIN_KEY_BYTES) {
     throw new Error(`job code key must be at least ${MIN_KEY_BYTES} bytes, got ${key.length}`);
   }
+  assertId("issue", issue);
+  assertId("handoffCommentId", handoffCommentId);
   const message = JSON.stringify([repository, issue, handoffCommentId]);
   return createHmac("sha256", key).update(message, "utf8").digest("hex").slice(0, 32);
 }

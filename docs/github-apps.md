@@ -1,0 +1,75 @@
+# GitHub Apps
+
+Centaur needs **two GitHub Apps**, not one:
+
+- The **orchestrator App** is used only by the orchestrator. It posts the handoff comments, marks and replies to
+  results, sets labels and closes issues.
+- The **agent App** is shared by every agent. It pushes branches, comments, opens pull requests and reviews.
+
+**Why two.** With one shared App, an agent could edit or delete the orchestrator's latest handoff, or post a copy
+of an old one, and so rewind the issue. A signature alone can't stop that. With a separate orchestrator App, agents
+can't touch its comments, and Centaur trusts only handoffs that App posted.
+
+Until a following change makes the code do this, the code still reads the bot login from `CENTAUR_BOT_LOGIN`.
+
+## Minimum settings
+
+Give each App these permissions and no others.
+
+### Orchestrator App
+
+| Permission | Access | Reason |
+|---|---|---|
+| Issues | Read and write | Post handoffs, mark and reply to results, set labels, close issues |
+| Pull requests | Read-only | See merges and pushes |
+| Checks | Read-only | Wait for required checks |
+| Commit statuses | Read-only | Wait for required checks |
+| Contents | Read-only | Read `.centaur/` from the default branch |
+| Metadata | Read-only | Required by GitHub; also used to look up a person's permission |
+
+### Agent App
+
+| Permission | Access | Reason |
+|---|---|---|
+| Contents | Read and write | Push branches |
+| Issues | Read and write | Comment |
+| Pull requests | Read and write | Open pull requests, review |
+| Actions | Read-only | Read CI results |
+| Checks | Read-only | Read CI results |
+| Metadata | Read-only | Required by GitHub |
+
+Never give the agent App **Workflows**. Agents then can't change CI workflows.
+
+### Both Apps
+
+- No organization or account permissions.
+- Webhook off. The orchestrator polls.
+- Installable by **Only on this account**.
+- Installed on the chosen repositories only, not on all repositories.
+
+## Keys and tokens
+
+- Each agent job's token is narrowed further: to one repository and the `access` of the role.
+- Both private keys stay with the orchestrator and never enter an agent's job.
+
+## Create each App
+
+Do this twice, once for each App. Use a clear name, such as `<team>-centaur-orchestrator` and
+`<team>-centaur-agent`.
+
+1. On GitHub, open **Settings** of your account or organization, then **Developer settings**, then
+   **GitHub Apps**, then **New GitHub App**.
+2. Fill in the name and a homepage URL (any page about your team will do).
+3. Under **Webhook**, clear **Active**.
+4. Under **Permissions**, set **Repository permissions** as in the table above. Leave every other permission,
+   including all organization and account permissions, at **No access**.
+5. Under **Where can this GitHub App be installed?**, choose **Only on this account**.
+6. Click **Create GitHub App**.
+7. On the App's page, under **Private keys**, click **Generate a private key**. GitHub downloads a `.pem` file.
+   Keep it secret and give it only to the orchestrator.
+8. In the left menu, click **Install App**, pick your account, choose **Only select repositories**, and select the
+   repositories Centaur works on. Click **Install**.
+
+Never put an App ID, an installation ID or a key in the repository or in an issue.
+
+See also [Architecture](architecture.md).

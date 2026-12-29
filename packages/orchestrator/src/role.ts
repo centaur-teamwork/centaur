@@ -66,10 +66,15 @@ function splitFrontMatter(text: string): { front: string; body: string } | undef
 function findTitle(body: string): string | undefined {
   let fence: string | undefined;
   for (const line of body.split("\n")) {
-    const f = /^ {0,3}(```+|~~~+)/.exec(line);
+    const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (f) {
-      if (fence === undefined) fence = f[1]![0]!;
-      else if (f[1]![0] === fence) fence = undefined;
+      const run = f[1]!;
+      if (fence === undefined) {
+        // A backtick fence's info string can't contain backticks.
+        if (run[0] !== "`" || !f[2]!.includes("`")) fence = run;
+      } else if (run[0] === fence[0] && run.length >= fence.length && f[2]!.trim() === "") {
+        fence = undefined;
+      }
       continue;
     }
     if (fence === undefined && line.startsWith("# ")) {
@@ -114,21 +119,25 @@ export function parseRole(name: string, text: string): Role {
     return fail();
   }
 
+  const instructions = parts.body.replace(/^(?:[ \t]*\n)+/, "");
+  const title = findTitle(instructions);
+  const noTitle = "body: no `# ` heading to use as the role's title";
+
   let data: unknown;
   try {
     data = parse(parts.front);
   } catch (e) {
     problems.push(`front matter: not valid YAML (${(e as Error).message.split("\n")[0]})`);
+    if (title === undefined) problems.push(noTitle);
     return fail();
   }
   if (!isObj(data)) {
     problems.push("front matter: must be a YAML mapping of fields");
+    if (title === undefined) problems.push(noTitle);
     return fail();
   }
 
-  const instructions = parts.body.replace(/^(?:[ \t]*\n)+/, "");
-  const title = findTitle(instructions);
-  if (title === undefined) problems.push("body: no `# ` heading to use as the role's title");
+  if (title === undefined) problems.push(noTitle);
 
   if (data["name"] !== name) {
     problems.push(`name: must be ${JSON.stringify(name)}, the file name without .md (got ${JSON.stringify(data["name"])})`);

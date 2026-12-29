@@ -68,11 +68,20 @@ test("every template role parses with title and icon", () => {
     reviewer: "Reviewer",
     "tech-lead": "Tech lead",
   };
+  const icons: Record<string, string> = {
+    architect: "🤖",
+    developer: "🤖",
+    maintainer: "👤",
+    "product-analyst": "🤖",
+    "product-owner": "👤",
+    reviewer: "🤖",
+    "tech-lead": "👤",
+  };
   for (const f of files) {
     const name = f.slice(0, -3);
     const role = parseRole(name, readFileSync(new URL(f, dir), "utf8"));
     expect(role.title).toBe(titles[name]);
-    expect(role.icon).toBe(role.kind === "ai" ? "🤖" : "👤");
+    expect(role.icon).toBe(icons[name]);
     expect(role.instructions.startsWith("# ")).toBe(true);
   }
 });
@@ -114,6 +123,19 @@ test("person role, with and without deadline and reminder", () => {
 test("title ignores ## headings and code fences", () => {
   const r = parseRole("boss", "---\nname: boss\nkind: human\n---\n## Not\n```\n# no\n```\n# Yes\n");
   expect(r.title).toBe("Yes");
+});
+
+test("title ignores headings inside a longer fence", () => {
+  const r = parseRole("boss", "---\nname: boss\nkind: human\n---\n````\n```\n# Example\n````\n# Boss\n");
+  expect(r.title).toBe("Boss");
+  const t = parseRole("boss", "---\nname: boss\nkind: human\n---\n~~~\n```\n# Example\n~~~\n# Boss\n");
+  expect(t.title).toBe("Boss");
+});
+
+test("bad YAML and no heading are both reported", () => {
+  const p = problems("coder", "---\nname: [oops\n---\nNo heading\n");
+  has(p, "front matter");
+  has(p, "body");
 });
 
 test("no front matter", () => {

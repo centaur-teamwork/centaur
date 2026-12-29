@@ -11,3 +11,5 @@ export type { AgentPromptInput } from "./agent-prompt.js";
 export { parseSettings, SettingsFileError } from "./settings.js";
 export type { Settings } from "./settings.js";
 export { jobCode, checkJobCode } from "./job-code.js";
+export { readResultComment } from "./result-comment.js";
+export type { ExpectedResult, ResultComment } from "./result-comment.js";

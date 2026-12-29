@@ -99,6 +99,33 @@ describe("writes", () => {
     expect(calls[0]).toMatchObject({ method: "POST", url: `${BASE}/issues/5/labels`, body: '{"labels":["bug"]}' });
   });
 
+  test("remove label: encodes the name, treats 404 as success, fails otherwise", async () => {
+    const { calls, client } = fake([{}, { status: 404 }, { status: 500 }]);
+    await client.removeLabel(5, "centaur:need-input");
+    await client.removeLabel(5, "x");
+    expect(calls[0]).toMatchObject({ method: "DELETE", url: `${BASE}/issues/5/labels/centaur%3Aneed-input` });
+    await expect(client.removeLabel(5, "x")).rejects.toThrow("500");
+    await expect(client.removeLabel(0, "x")).rejects.toThrow();
+  });
+
+  test("get permission: reads role, maps 404 to none, fails otherwise", async () => {
+    const { calls, client } = fake([
+      { body: { permission: "write", role_name: "write" } },
+      { body: { permission: "write", role_name: "maintain" } },
+      { status: 404 },
+      { body: { permission: "weird" } },
+      { status: 500 },
+    ]);
+    expect(await client.getPermission("maya")).toBe("write");
+    expect(await client.getPermission("mo")).toBe("maintain");
+    expect(await client.getPermission("ghost")).toBe("none");
+    expect(await client.getPermission("odd")).toBe("none");
+    await expect(client.getPermission("boom")).rejects.toThrow("500");
+    expect(await client.getPermission("../x")).toBe("none");
+    expect(calls[0]).toMatchObject({ method: "GET", url: `${BASE}/collaborators/maya/permission` });
+    expect(calls).toHaveLength(5);
+  });
+
   test("close issue", async () => {
     const { calls, client } = fake([{}, {}]);
     await client.closeIssue(5, "not_planned");

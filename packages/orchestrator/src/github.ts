@@ -14,6 +14,9 @@ export interface GitHubIssue {
   labels: string[];
 }
 
+export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
+const PERMISSIONS: readonly string[] = ["admin", "maintain", "write", "triage", "read", "none"];
+
 export interface GitHubClient {
   getIssue(issue: number): Promise<GitHubIssue>;
   /** All comments of the issue, oldest first. */
@@ -21,6 +24,10 @@ export interface GitHubClient {
   postComment(issue: number, body: string): Promise<{ id: number; url: string }>;
   editComment(commentId: number, body: string): Promise<void>;
   addLabel(issue: number, label: string): Promise<void>;
+  /** Removes the label; a label that isn't on the issue is not an error. */
+  removeLabel(issue: number, label: string): Promise<void>;
+  /** The login's permission on the repository; `"none"` for a login that isn't a collaborator. */
+  getPermission(login: string): Promise<Permission>;
   closeIssue(issue: number, reason: "completed" | "not_planned"): Promise<void>;
 }
 
@@ -52,7 +59,7 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
   }
   const repo = `/repos/${repository}`;
 
-  async function request(method: string, url: string, body?: unknown): Promise<Response> {
+  async function request(method: string, url: string, body?: unknown, allow404 = false): Promise<Response> {
     const path = new URL(url).pathname;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -66,7 +73,7 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       init.body = JSON.stringify(body);
     }
     const response = await doFetch(url, init);
-    if (!response.ok) throw new Error(`GitHub ${method} ${path} failed with status ${response.status}`);
+    if (!response.ok && !(allow404 && response.status === 404)) throw new Error(`GitHub ${method} ${path} failed with status ${response.status}`);
     return response;
   }
 
@@ -126,6 +133,18 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
     async addLabel(issue, label) {
       assertId("issue", issue);
       await request("POST", `${API}${repo}/issues/${issue}/labels`, { labels: [label] });
+    },
+    async removeLabel(issue, label) {
+      assertId("issue", issue);
+      await request("DELETE", `${API}${repo}/issues/${issue}/labels/${encodeURIComponent(label)}`, undefined, true);
+    },
+    async getPermission(login) {
+      if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/.test(login)) return "none";
+      const response = await request("GET", `${API}${repo}/collaborators/${encodeURIComponent(login)}/permission`, undefined, true);
+      if (response.status === 404) return "none";
+      const raw = (await response.json()) as { permission?: string; role_name?: string };
+      const value = raw.role_name ?? raw.permission ?? "none";
+      return PERMISSIONS.includes(value) ? (value as Permission) : "none";
     },
     async closeIssue(issue, reason) {
       assertId("issue", issue);

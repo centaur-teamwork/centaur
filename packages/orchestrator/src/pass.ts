@@ -3,12 +3,16 @@ import type { AssessContext, IssueComment } from "./assess.js";
 import type { GitHubClient } from "./github.js";
 import { signHandoff } from "./handoff-signature.js";
 import { writeHandoff } from "./handoff.js";
+import type { HandoffState } from "./handoff.js";
+import { readResultComment } from "./result-comment.js";
+import type { ExpectedResult } from "./result-comment.js";
 import type { Role } from "./role.js";
 import { show } from "./show.js";
 import { nextState } from "./transition.js";
 import type { Workflow } from "./workflow.js";
 
 export const PAUSED_LABEL = "centaur:paused";
+export const NEED_INPUT_LABEL = "centaur:need-input";
 
 /** Results every agent may give; the orchestrator handles them, not the workflow. */
 export const BUILT_IN_RESULTS: readonly string[] = ["need_input", "limit_reached", "merge_conflict", "checks_failed"];
@@ -32,7 +36,10 @@ export type Outcome =
   | { outcome: "built_in"; result: string; commentId: number }
   | { outcome: "handoff"; commentId: number }
   | { outcome: "closed"; reason: "completed" | "not_planned" }
-  | { outcome: "limit_reached" };
+  | { outcome: "limit_reached" }
+  | { outcome: "need_input_asked" }
+  | { outcome: "need_input_waiting" }
+  | { outcome: "need_input_answered"; commentId: number };
 
 export interface PassBase {
   /** Comments edited with the "Not accepted" note. */
@@ -42,6 +49,8 @@ export interface PassBase {
 }
 
 export type PassReport = PassBase & Outcome;
+
+const WRITE_PERMISSIONS: readonly string[] = ["write", "maintain", "admin"];
 
 const replyLine = (id: number) => `<!-- centaur-reply: ${id} -->`;
 
@@ -56,7 +65,9 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   if (info.labels.includes(PAUSED_LABEL)) return done({ outcome: "nothing", reason: "paused" });
 
   const bot = context.botLogin.toLowerCase();
-  const comments: IssueComment[] = (await client.listComments(issue)).map((c) => ({
+  const listed = await client.listComments(issue);
+  const botIds = new Set(listed.filter((c) => c.isApp).map((c) => c.id)); // any bot, not only Centaur's App
+  const comments: IssueComment[] = listed.map((c) => ({
     ...c,
     isApp: c.isApp && c.author.toLowerCase() === bot,
   }));
@@ -92,7 +103,41 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   if (pause) return done({ outcome: "paused" });
 
   const accepted = assessment.accepted;
-  if (accepted === undefined) return done({ outcome: "nothing", reason: "no_result" });
+  const hasNeedInput = info.labels.includes(NEED_INPUT_LABEL);
+  if (accepted === undefined) {
+    if (hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
+    return done({ outcome: "nothing", reason: "no_result" });
+  }
+  if (accepted.name !== "need_input" && hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
+
+  if (accepted.name === "need_input") {
+    const state = assessment.handoff.state;
+    const step = context.workflow.steps[state.step]!;
+    const expected: ExpectedResult = { step: state.step, results: Object.keys(step.results), author: { kind: "person" } };
+    const after = comments.findIndex((c) => c.id === accepted.commentId) + 1;
+    let answer: IssueComment | undefined;
+    for (const c of comments.slice(after)) {
+      if (botIds.has(c.id) || c.isApp || c.author === "") continue;
+      if (readResultComment(c.body, expected).kind !== "none") continue;
+      if (!WRITE_PERMISSIONS.includes(await client.getPermission(c.author))) continue;
+      answer = c;
+      break;
+    }
+    if (answer === undefined) {
+      if (hasNeedInput) return done({ outcome: "need_input_waiting" });
+      await client.addLabel(issue, NEED_INPUT_LABEL);
+      return done({ outcome: "need_input_asked" });
+    }
+    const next: HandoffState = { step: state.step, round: state.round, result: "need_input", result_url: accepted.url, answer_url: answer.url };
+    if (state.last_push !== undefined) next.last_push = state.last_push;
+    const roleName = step.role;
+    if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
+    const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
+    const text = writeHandoff({ state: next, workflow: context.workflow, role: context.roles[roleName]!, people });
+    const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+    if (hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
+    return done({ outcome: "need_input_answered", commentId: posted.id });
+  }
   if (BUILT_IN_RESULTS.includes(accepted.name)) {
     return done({ outcome: "built_in", result: accepted.name, commentId: accepted.commentId });
   }

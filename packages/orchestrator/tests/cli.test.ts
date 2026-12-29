@@ -37,6 +37,8 @@ function fake(comments: GitHubComment[]) {
     },
     async editComment() { f.writes++; },
     async addLabel(_i: number, l: string) { f.writes++; f.labels.push(l); },
+    async removeLabel(_i: number, l: string) { f.writes++; f.labels = f.labels.filter((x) => x !== l); },
+    async getPermission() { return "none" as const; },
     async closeIssue(_i: number, r: string) { f.writes++; f.closed = r; },
   };
   return f satisfies GitHubClient & object;

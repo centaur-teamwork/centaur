@@ -34,6 +34,22 @@ which records the step, its round, the result that led to it and the agent step 
 request, and then the signature line. Centaur trusts only its latest correctly signed handoff. The code is in
 `packages/orchestrator/src/handoff.ts` and `handoff-signature.ts`.
 
+## Results that don't count
+
+On each pass the orchestrator reads the issue's comments and decides where it stands, without calling GitHub
+(`assessIssue` in `packages/orchestrator/src/assess.ts`). It trusts only the latest correctly signed handoff,
+and only comments after it matter. The first valid result after it counts. Signed handoffs are never results.
+
+- **From Centaur's App (an agent's step):** a result with a missing or wrong job code is marked
+  **Not accepted** and pauses the issue. A second result for the same job, or a late one from a stopped job
+  (its code matches an earlier handoff), is marked but doesn't pause. An invalid result is marked and pauses.
+- **From a person (an agent's step):** a result-like comment gets a reply that it doesn't count.
+- **A person's step:** the first valid result from a person listed for the role counts. An invalid one from
+  such a person, or any result from someone else, gets a reply; Centaur never edits a person's comment or
+  pauses for it. A result from the App is marked and pauses, as an agent can't play a person's role.
+- A comment that already starts with the note `⚠️ **Not accepted by Centaur` is skipped, so a pass can run
+  again without marking twice.
+
 ## Stack
 
 TypeScript on Node.js, in one repository. Installed with a Helm chart.

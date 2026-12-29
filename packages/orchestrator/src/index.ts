@@ -18,3 +18,5 @@ export { writeHandoff, readHandoffState } from "./handoff.js";
 export type { HandoffState, HandoffInput } from "./handoff.js";
 export { nextState } from "./transition.js";
 export type { Transition, TransitionInput } from "./transition.js";
+export { assessIssue, NOT_ACCEPTED_PREFIX } from "./assess.js";
+export type { IssueComment, AssessContext, AssessAction, Assessment } from "./assess.js";

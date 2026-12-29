@@ -67,6 +67,19 @@ describe("listComments", () => {
   });
 });
 
+describe("getIssue", () => {
+  test("maps state and label names", async () => {
+    const { calls, client } = fake([
+      { body: { state: "closed", labels: [{ name: "a" }, "b", { name: null }] } },
+      { body: { state: "open" } },
+    ]);
+    expect(await client.getIssue(5)).toEqual({ state: "closed", labels: ["a", "b"] });
+    expect(await client.getIssue(5)).toEqual({ state: "open", labels: [] });
+    expect(calls[0]).toMatchObject({ method: "GET", url: `${BASE}/issues/5` });
+    await expect(client.getIssue(0)).rejects.toThrow();
+  });
+});
+
 describe("writes", () => {
   test("post comment", async () => {
     const { calls, client } = fake([{ body: raw(9, "centaur[bot]", "Bot", "hi") }]);

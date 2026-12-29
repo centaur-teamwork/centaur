@@ -227,3 +227,14 @@ No heading
     for (const p of ps) expect((e as Error).message).toContain(p);
   }
 });
+
+test("a self-referencing value gives a RoleFileError, not a TypeError", async () => {
+  const { parseRole, RoleFileError } = await import("../src/index.js");
+  let err: unknown;
+  try {
+    parseRole("dev", "---\nname: dev\nkind: &k [*k]\naccess: &a [*a]\n---\n# T\nbody\n");
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(RoleFileError);
+});

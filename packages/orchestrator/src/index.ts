@@ -8,3 +8,5 @@ export { parseWorkflow, checkWorkflow, WorkflowFileError } from "./workflow.js";
 export type { Workflow, WorkflowStep, WorkflowResult } from "./workflow.js";
 export { buildAgentPrompt } from "./agent-prompt.js";
 export type { AgentPromptInput } from "./agent-prompt.js";
+export { parseSettings, SettingsFileError } from "./settings.js";
+export type { Settings } from "./settings.js";

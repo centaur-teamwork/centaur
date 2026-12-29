@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { checkDuration } from "./duration.js";
 import { show } from "./show.js";
 
 export type Access = "comment" | "review" | "code";
@@ -48,7 +49,6 @@ const PERSON_ONLY = ["deadline", "reminder"];
 const MODEL_FIELDS = ["default", "allowed", "thinking"];
 const LIMIT_FIELDS = ["run_time", "spend_usd", "questions"];
 const ACCESS = ["comment", "review", "code"];
-const DURATION = /^[0-9]+[mhd]$/;
 
 type Obj = Record<string, unknown>;
 
@@ -83,12 +83,6 @@ function findTitle(body: string): string | undefined {
       if (title !== "") return title;
     }
   }
-  return undefined;
-}
-
-function checkDuration(value: unknown, field: string, problems: string[]): string | undefined {
-  if (typeof value === "string" && DURATION.test(value)) return value;
-  problems.push(`${field}: must be a whole number followed by m, h or d, like 45m (got ${show(value)})`);
   return undefined;
 }
 

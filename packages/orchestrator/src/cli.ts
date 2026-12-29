@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+import { realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import { assertKey } from "./checks.js";
+import { loadConfigDir } from "./config-dir.js";
+import { createGitHubClient } from "./github.js";
+import type { GitHubClient } from "./github.js";
+import { runPass } from "./pass.js";
+
+export interface CliIo {
+  stdout(line: string): void;
+  stderr(line: string): void;
+  readFile(path: string): Promise<Uint8Array>;
+  createClient(options: { token: string; repository: string }): GitHubClient;
+}
+
+const USAGE = `Usage: centaur-orchestrator pass <issue> --repo <owner/name> --config <dir> [--dry-run]
+
+Runs one pass over one issue.
+
+Environment:
+  CENTAUR_GITHUB_TOKEN  installation token of Centaur's GitHub App
+  CENTAUR_KEY_FILE      path of the orchestrator's key file (raw bytes, at least 32)
+  CENTAUR_BOT_LOGIN     login of the App's bot, for example centaur-app[bot]`;
+
+class UserError extends Error {}
+
+/** Wraps a client so reads go through and each write is printed instead of made. */
+function dryRun(client: GitHubClient, print: (line: string) => void): GitHubClient {
+  return {
+    getIssue: (issue) => client.getIssue(issue),
+    listComments: (issue) => client.listComments(issue),
+    async postComment(issue) {
+      print(`post comment on #${issue}`);
+      return { id: 0, url: "" };
+    },
+    async editComment(commentId) {
+      print(`edit comment ${commentId}`);
+    },
+    async addLabel(issue, label) {
+      print(`add label ${JSON.stringify(label)} to #${issue}`);
+    },
+    async closeIssue(issue, reason) {
+      print(`close #${issue} as ${reason}`);
+    },
+  };
+}
+
+/** Runs the command and returns the exit status. */
+export async function main(argv: readonly string[], env: Readonly<Record<string, string | undefined>>, io: CliIo): Promise<number> {
+  const usageError = (message: string | undefined): number => {
+    if (message !== undefined) io.stderr(message);
+    io.stderr(USAGE);
+    return 2;
+  };
+
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: [...argv],
+      allowPositionals: true,
+      strict: true,
+      options: {
+        repo: { type: "string" },
+        config: { type: "string" },
+        "dry-run": { type: "boolean" },
+      },
+    });
+  } catch (e) {
+    return usageError((e as Error).message.split("\n")[0]);
+  }
+  const [command, issueText, ...extra] = parsed.positionals;
+  if (command === undefined) return usageError(undefined);
+  if (command !== "pass") return usageError(`Unknown command ${JSON.stringify(command)}.`);
+
+  const secrets: string[] = [];
+  const clean = (text: string): string => {
+    let out = text;
+    for (const s of secrets) out = out.split(s).join("***");
+    return out;
+  };
+
+  try {
+    if (issueText === undefined || extra.length > 0) throw new UserError("Give exactly one issue number.");
+    if (!/^[1-9][0-9]*$/.test(issueText) || !Number.isSafeInteger(Number(issueText))) {
+      throw new UserError("The issue must be a whole number above 0.");
+    }
+    const issue = Number(issueText);
+    const { repo, config } = parsed.values;
+    if (repo === undefined || config === undefined) throw new UserError("--repo and --config are required.");
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new UserError("--repo must be owner/name.");
+
+    const token = env["CENTAUR_GITHUB_TOKEN"];
+    const keyFile = env["CENTAUR_KEY_FILE"];
+    const botLogin = env["CENTAUR_BOT_LOGIN"];
+    for (const [name, value] of [
+      ["CENTAUR_GITHUB_TOKEN", token],
+      ["CENTAUR_KEY_FILE", keyFile],
+      ["CENTAUR_BOT_LOGIN", botLogin],
+    ] as const) {
+      if (value === undefined || value === "") throw new UserError(`${name} is required.`);
+    }
+    secrets.push(token!);
+
+    const key = await io.readFile(keyFile!);
+    const keyText = Buffer.from(key);
+    for (const s of [keyText.toString("utf8"), keyText.toString("latin1"), keyText.toString("base64"), keyText.toString("hex")]) {
+      if (s.length >= 8) secrets.push(s);
+    }
+    assertKey("orchestrator", key);
+
+    const { workflow, roles, settings } = await loadConfigDir(config);
+    let client = io.createClient({ token: token!, repository: repo });
+    if (parsed.values["dry-run"] === true) client = dryRun(client, io.stdout);
+    const report = await runPass(
+      client,
+      { key, repository: repo, workflow, roles, people: settings.people, botLogin: botLogin! },
+      issue,
+    );
+    io.stdout(JSON.stringify(report));
+    return 0;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    io.stderr(`Error: ${clean(message).replace(/\s*\r?\n\s*/g, " ").trim()}`);
+    return 1;
+  }
+}
+
+const realIo: CliIo = {
+  stdout: (line) => process.stdout.write(`${line}\n`),
+  stderr: (line) => process.stderr.write(`${line}\n`),
+  readFile: (path) => readFile(path),
+  createClient: (options) => createGitHubClient(options),
+};
+
+const entry = process.argv[1];
+if (entry !== undefined && import.meta.url === pathToFileURL(realpathSync(entry)).href) {
+  process.exitCode = await main(process.argv.slice(2), process.env, realIo);
+}

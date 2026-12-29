@@ -69,6 +69,26 @@ TypeScript on Node.js, in one repository. Installed with a Helm chart.
 - Every change in behaviour comes with unit tests in the `tests/` folder of the component it changes.
 - A dependency is added to the component that uses it, at an exact version.
 
+## Run one pass by hand
+
+Build once, then run one pass over one issue as Centaur's GitHub App:
+
+```sh
+npm run build -w @centaur/orchestrator
+CENTAUR_GITHUB_TOKEN=<installation token> \
+CENTAUR_KEY_FILE=<path of the key file> \
+CENTAUR_BOT_LOGIN=<the App's bot login> \
+  node packages/orchestrator/dist/cli.js pass <issue> --repo <owner/name> --config <dir> [--dry-run]
+```
+
+- `CENTAUR_GITHUB_TOKEN` is an installation token you made yourself; the command never creates tokens.
+- `CENTAUR_KEY_FILE` holds the orchestrator's key as raw bytes, at least 32.
+- `CENTAUR_BOT_LOGIN` is the App's bot login, for example `centaur-app[bot]`.
+- `--config` is a directory laid out like `.centaur/` (`centaur.yaml`, `workflow.yaml`, `roles/*.md`).
+- The command prints the report as JSON on one line. With `--dry-run` it reads from GitHub but only prints each
+  write it would make, one per line, before the report.
+- Exit status 1 means an error (one line, never with the token or key); 2 means an unknown command or option.
+
 ## Keeping this page true
 
 A change that alters anything here updates this page in the same pull request.

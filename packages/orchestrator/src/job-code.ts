@@ -1,13 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-const MIN_KEY_BYTES = 32;
-const CODE_PATTERN = /^[0-9a-f]{32}$/;
+import { assertId, assertKey } from "./checks.js";
 
-function assertId(name: string, value: number): void {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`${name} must be a safe integer greater than 0, got ${value}`);
-  }
-}
+const CODE_PATTERN = /^[0-9a-f]{32}$/;
 
 /**
  * The one-time job code: the first 128 bits (32 lowercase hex characters) of
@@ -23,9 +18,7 @@ export function jobCode(
   issue: number,
   handoffCommentId: number,
 ): string {
-  if (key.length < MIN_KEY_BYTES) {
-    throw new Error(`job code key must be at least ${MIN_KEY_BYTES} bytes, got ${key.length}`);
-  }
+  assertKey("job code", key);
   assertId("issue", issue);
   assertId("handoffCommentId", handoffCommentId);
   const message = JSON.stringify([repository, issue, handoffCommentId]);

@@ -5,3 +5,5 @@ export type { Config } from "./config.js";
 export { createProxy } from "./server.js";
 export { Limits } from "./limits.js";
 export { UsageTracker } from "./usage.js";
+export { jobKey, checkJobKey } from "./job-key.js";
+export type { JobKeyClaims } from "./job-key.js";

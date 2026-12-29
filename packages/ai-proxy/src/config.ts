@@ -1,6 +1,18 @@
+import { parseSecret } from "./job-key.js";
+
 export type UpstreamAuth = "x-api-key" | "bearer";
 
+export interface ModelPrice {
+  /** US dollars per million input tokens (cache reads and writes are priced as input). */
+  input: number;
+  /** US dollars per million output tokens. */
+  output: number;
+}
+
 export interface Config {
+  /** The text of JOB_KEY_SECRET (hex or base64), already checked. */
+  jobKeySecret: string;
+  prices: ReadonlyMap<string, ModelPrice>;
   port: number;
   upstreamUrl: string;
   upstreamApiKey: string;
@@ -54,7 +66,23 @@ export function loadConfig(env: Env): Config {
     modelMap.set(from, to);
   }
 
+  const jobKeySecret = (env.JOB_KEY_SECRET ?? "").trim();
+  if (!jobKeySecret) throw new Error("JOB_KEY_SECRET is required");
+  parseSecret(jobKeySecret);
+
+  const prices = new Map<string, ModelPrice>();
+  for (const pair of list(env.MODEL_PRICES)) {
+    const m = /^([^=]+)=([0-9]+(?:\.[0-9]+)?)\/([0-9]+(?:\.[0-9]+)?)$/.exec(pair);
+    if (!m) throw new Error(`MODEL_PRICES entry "${pair}" must look like name=input/output (US dollars per million tokens)`);
+    prices.set(m[1]!.trim(), { input: Number(m[2]), output: Number(m[3]) });
+  }
+  for (const model of allowedModels) {
+    if (!prices.has(model)) throw new Error(`MODEL_PRICES has no price for allowed model "${model}"`);
+  }
+
   return {
+    jobKeySecret,
+    prices,
     port: int(env, "PORT", 8080, 0),
     upstreamUrl: (env.UPSTREAM_URL?.trim() || "https://api.anthropic.com").replace(/\/+$/, ""),
     upstreamApiKey: env.UPSTREAM_API_KEY ?? "",

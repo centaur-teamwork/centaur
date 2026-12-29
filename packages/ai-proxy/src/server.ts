@@ -1,5 +1,6 @@
 import http from "node:http";
 import type { Config } from "./config.js";
+import { checkJobKey, type JobKeyClaims } from "./job-key.js";
 import { Limits } from "./limits.js";
 import { UsageTracker } from "./usage.js";
 
@@ -10,7 +11,6 @@ export interface Deps {
   limits?: Limits;
 }
 
-const JOB_ID = /^pi-[a-z0-9-]{1,60}$/;
 const ROUTE = /^(?:\/v1)*\/messages(\/count_tokens)?$/;
 
 class HttpError extends Error {
@@ -28,10 +28,11 @@ function header(req: http.IncomingMessage, name: string): string | undefined {
   return Array.isArray(v) ? v[0] : v;
 }
 
-function jobFrom(req: http.IncomingMessage): string | undefined {
+function keyFrom(req: http.IncomingMessage, secret: string, nowSeconds: number): JobKeyClaims | undefined {
   const bearer = header(req, "authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
   for (const candidate of [header(req, "x-api-key")?.trim(), bearer]) {
-    if (candidate && JOB_ID.test(candidate)) return candidate;
+    const claims = candidate ? checkJobKey(secret, candidate, nowSeconds) : undefined;
+    if (claims) return claims;
   }
   return undefined;
 }
@@ -76,12 +77,15 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
   const redact = (text: string): string =>
     config.upstreamApiKey ? text.split(config.upstreamApiKey).join("[redacted]") : text;
 
+  const usd = (n: number): number => Math.round(n * 1e6) / 1e6;
+
   return http.createServer((req, res) => {
     const started = now();
     const url = new URL(req.url ?? "/", "http://proxy");
     const entry: Json = { job: null, model: null, upstreamModel: null, path: url.pathname, status: 0, stream: false };
     let inputTokens = 0;
     let outputTokens = 0;
+    let limitUsd = 0;
     let finished = false;
 
     const finish = (status: number, extra: Json = {}): void => {
@@ -94,6 +98,8 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
         inputTokens,
         outputTokens,
         jobRequests: job ? limits.jobRequests(job) : 0,
+        jobSpendUsd: job ? usd(limits.jobSpend(job)) : 0,
+        jobSpendLimitUsd: limitUsd,
         hourlyTokens: limits.hourlyTokens(),
         ms: now() - started,
         ...extra,
@@ -126,9 +132,11 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
       if (!route) throw new HttpError(404, "not_found_error", "not found");
       const countTokens = route[1] !== undefined;
 
-      const job = jobFrom(req);
-      if (!job) throw new HttpError(401, "authentication_error", "a valid job ID is required as API key");
+      const claims = keyFrom(req, config.jobKeySecret, Math.floor(now() / 1000));
+      if (!claims) throw new HttpError(401, "authentication_error", "a valid job key is required as API key");
+      const job = claims.jobId;
       entry.job = job;
+      limitUsd = claims.spendCents / 100;
 
       const raw = await readBody(req, config.maxBodyBytes);
       let body: unknown;
@@ -148,6 +156,9 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
       const upstreamModel = config.modelMap.get(model) ?? model;
       entry.upstreamModel = upstreamModel;
 
+      if (limits.spendReached(job, limitUsd)) {
+        throw new HttpError(429, "rate_limit_error", "this job has reached its spend limit");
+      }
       if (!limits.tryCountRequest(job, config.maxRequestsPerJob)) {
         throw new HttpError(429, "rate_limit_error", "this job has reached its request limit");
       }
@@ -247,6 +258,8 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
         inputTokens = usage.inputTokens;
         outputTokens = usage.outputTokens;
         limits.addTokens(inputTokens + outputTokens);
+        const price = config.prices.get(model)!;
+        limits.addSpend(job, (inputTokens * price.input + outputTokens * price.output) / 1e6);
       }
       const extra: Json = {};
       if (error) extra.error = error;

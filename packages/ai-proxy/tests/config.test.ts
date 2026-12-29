@@ -1,18 +1,23 @@
 import { describe, expect, test } from "vitest";
 import { loadConfig } from "../src/config.js";
 
+const SECRET = "0123456789abcdef".repeat(4);
+const ok = { ALLOWED_MODELS: "a", MODEL_PRICES: "a=3/15", JOB_KEY_SECRET: SECRET };
+
 describe("loadConfig", () => {
   test("refuses empty ALLOWED_MODELS", () => {
     expect(() => loadConfig({})).toThrow(/ALLOWED_MODELS/);
-    expect(() => loadConfig({ ALLOWED_MODELS: " , " })).toThrow(/ALLOWED_MODELS/);
+    expect(() => loadConfig({ ...ok, ALLOWED_MODELS: " , " })).toThrow(/ALLOWED_MODELS/);
   });
 
   test("refuses an unknown UPSTREAM_AUTH", () => {
-    expect(() => loadConfig({ ALLOWED_MODELS: "a", UPSTREAM_AUTH: "basic" })).toThrow(/UPSTREAM_AUTH/);
+    expect(() => loadConfig({ ...ok, UPSTREAM_AUTH: "basic" })).toThrow(/UPSTREAM_AUTH/);
   });
 
   test("reads variables", () => {
     const c = loadConfig({
+      JOB_KEY_SECRET: SECRET,
+      MODEL_PRICES: "a=3/15, b=0.8/4",
       ALLOWED_MODELS: "a, b",
       MODEL_MAP: "a=x/a, b=y",
       UPSTREAM_AUTH: "bearer",
@@ -29,6 +34,8 @@ describe("loadConfig", () => {
     });
     expect([...c.allowedModels]).toEqual(["a", "b"]);
     expect(c.modelMap.get("a")).toBe("x/a");
+    expect(c.prices.get("b")).toEqual({ input: 0.8, output: 4 });
+    expect(c.jobKeySecret).toBe(SECRET);
     expect(c).toMatchObject({
       upstreamAuth: "bearer", port: 9, maxRequestsPerJob: 3, hourlyTokenBudget: 4, maxTokensCap: 5,
       upstreamTimeoutMs: 6, upstreamIdleTimeoutMs: 8, maxBodyBytes: 7, logBodies: true, upstreamUrl: "https://gw/api", upstreamApiKey: "k",
@@ -38,13 +45,38 @@ describe("loadConfig", () => {
   test.each(["UPSTREAM_TIMEOUT_MS", "UPSTREAM_IDLE_TIMEOUT_MS", "MAX_TOKENS_CAP", "MAX_BODY_BYTES", "MAX_REQUESTS_PER_JOB", "HOURLY_TOKEN_BUDGET"])(
     "%s must be a whole number of 1 or more",
     (name) => {
-      for (const bad of ["0", "-1", "1.5", "x"]) expect(() => loadConfig({ ALLOWED_MODELS: "a", [name]: bad })).toThrow(new RegExp(name));
-      expect(() => loadConfig({ ALLOWED_MODELS: "a", [name]: "1" })).not.toThrow();
+      for (const bad of ["0", "-1", "1.5", "x"]) expect(() => loadConfig({ ...ok, [name]: bad })).toThrow(new RegExp(name));
+      expect(() => loadConfig({ ...ok, [name]: "1" })).not.toThrow();
     },
   );
 
   test("rejects malformed numbers and MODEL_MAP", () => {
-    expect(() => loadConfig({ ALLOWED_MODELS: "a", PORT: "x" })).toThrow(/PORT/);
-    expect(() => loadConfig({ ALLOWED_MODELS: "a", MODEL_MAP: "nope" })).toThrow(/MODEL_MAP/);
+    expect(() => loadConfig({ ...ok, PORT: "x" })).toThrow(/PORT/);
+    expect(() => loadConfig({ ...ok, MODEL_MAP: "nope" })).toThrow(/MODEL_MAP/);
+  });
+
+  test("JOB_KEY_SECRET is required, hex or base64, at least 32 bytes", () => {
+    const { JOB_KEY_SECRET: _, ...without } = ok;
+    expect(() => loadConfig(without)).toThrow(/JOB_KEY_SECRET is required/);
+    expect(() => loadConfig({ ...ok, JOB_KEY_SECRET: "ab".repeat(31) })).toThrow(/32 bytes/);
+    expect(() => loadConfig({ ...ok, JOB_KEY_SECRET: "not a secret!" })).toThrow(/hex or base64/);
+    expect(() => loadConfig({ ...ok, JOB_KEY_SECRET: "ab".repeat(32) })).not.toThrow();
+    expect(() => loadConfig({ ...ok, JOB_KEY_SECRET: Buffer.alloc(32, 7).toString("base64") })).not.toThrow();
+    expect(() => loadConfig({ ...ok, JOB_KEY_SECRET: Buffer.alloc(31, 7).toString("base64") })).toThrow(/32 bytes/);
+  });
+
+  test("the error never contains the secret", () => {
+    const bad = "zz-short-secret-value";
+    expect(() => loadConfig({ ...ok, JOB_KEY_SECRET: bad })).toThrow(/^(?!.*zz-short)/s);
+  });
+
+  test("every allowed model needs a price", () => {
+    expect(() => loadConfig({ ...ok, ALLOWED_MODELS: "a,b" })).toThrow(/no price for allowed model "b"/);
+    expect(() => loadConfig({ ...ok, MODEL_PRICES: undefined })).toThrow(/MODEL_PRICES/);
+    expect(() => loadConfig({ ...ok, ALLOWED_MODELS: "a", MODEL_PRICES: "a=3/15,extra=1/1" })).not.toThrow();
+  });
+
+  test.each(["a", "a=3", "a=3/", "a=/3", "a=-1/2", "a=x/y", "a=1/2/3"])("rejects MODEL_PRICES %j", (bad) => {
+    expect(() => loadConfig({ ...ok, MODEL_PRICES: bad })).toThrow(/MODEL_PRICES/);
   });
 });

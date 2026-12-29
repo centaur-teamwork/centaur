@@ -65,7 +65,9 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   if (info.labels.includes(PAUSED_LABEL)) return done({ outcome: "nothing", reason: "paused" });
 
   const bot = context.botLogin.toLowerCase();
-  const comments: IssueComment[] = (await client.listComments(issue)).map((c) => ({
+  const listed = await client.listComments(issue);
+  const botIds = new Set(listed.filter((c) => c.isApp).map((c) => c.id)); // any bot, not only Centaur's App
+  const comments: IssueComment[] = listed.map((c) => ({
     ...c,
     isApp: c.isApp && c.author.toLowerCase() === bot,
   }));
@@ -115,7 +117,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     const after = comments.findIndex((c) => c.id === accepted.commentId) + 1;
     let answer: IssueComment | undefined;
     for (const c of comments.slice(after)) {
-      if (c.isApp || c.author === "") continue;
+      if (botIds.has(c.id) || c.isApp || c.author === "") continue;
       if (readResultComment(c.body, expected).kind !== "none") continue;
       if (!WRITE_PERMISSIONS.includes(await client.getPermission(c.author))) continue;
       answer = c;

@@ -183,7 +183,7 @@ describe("runPass", () => {
         human(15, "maya", "/pr_ready"),
         { id: 16, url: "u16", author: "", isApp: false, body: "ghost" },
       ];
-      const c = fake(comments, "open", ["centaur:need-input"], perms);
+      const c = fake(comments, "open", ["centaur:need-input"], { ...perms, "other[bot]": "write" });
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "need_input_waiting" });
       expect(c.comments).toHaveLength(8); // the reply to the person's /pr_ready
       expect(c.labels).toEqual(["centaur:need-input"]);

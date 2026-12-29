@@ -24,3 +24,5 @@ export { createGitHubClient } from "./github.js";
 export type { GitHubClient, GitHubIssue, GitHubComment, GitHubClientOptions } from "./github.js";
 export { runPass, PAUSED_LABEL, BUILT_IN_RESULTS } from "./pass.js";
 export type { PassContext, PassReport } from "./pass.js";
+export { loadConfigDir, ConfigDirError } from "./config-dir.js";
+export type { ConfigDir } from "./config-dir.js";

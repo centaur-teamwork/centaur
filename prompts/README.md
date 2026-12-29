@@ -34,7 +34,7 @@ GIT_CONFIG_VALUE_0='!f() { test "$1" = get && echo username=x-access-token && ec
 **Which results count.** Agents read the whole issue, so the orchestrator makes clear which results are facts:
 
 - Each handoff comment links the result that led to it: the comment, or the pull request's merge or review.
-- **A result from Centaur's App without the exact job line:** the orchestrator marks it, adds `centaur:paused`
+- **A result from the agent App without the exact job line:** the orchestrator marks it, adds `centaur:paused`
   and comments why. A person removes the label to run the step again.
 - **A second result for the same job, or a late one from a job that was stopped:** the orchestrator marks it and
   doesn't pause. The first result for a job is the one that counts.

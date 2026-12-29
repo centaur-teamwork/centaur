@@ -84,6 +84,10 @@ describe("readHandoffState", () => {
     ["bad url type", line('{"step":"build","round":1,"result_url":3}')],
     ["bad last_push type", line('{"step":"build","round":1,"last_push":[]}')],
     ["not an object", line("[1]")],
+    ["previous 0", line(`{"step":"build","round":1,"previous":0}`)],
+    ["previous fractional", line(`{"step":"build","round":1,"previous":1.5}`)],
+    ["previous string", line(`{"step":"build","round":1,"previous":"3"}`)],
+    ["previous unsafe", line(`{"step":"build","round":1,"previous":9007199254740992}`)],
   ])("nothing for %s", (_n, text) => {
     expect(readHandoffState(text, workflow)).toBeUndefined();
   });
@@ -94,5 +98,18 @@ describe("readHandoffState", () => {
     const text = readSignedHandoff(key, "centaur-teamwork/centaur", 29, signed);
     expect(text).toBeDefined();
     expect(readHandoffState(text as string, workflow)).toEqual(review);
+  });
+});
+
+describe("previous", () => {
+  test("written and read back; absent when not given", () => {
+    const text = writeHandoff({ state: { ...build, previous: 42 }, workflow, role: role("developer") });
+    expect(text).toContain('"previous":42');
+    expect(readHandoffState(text, workflow)).toEqual({ ...build, previous: 42 });
+    expect(writeHandoff({ state: build, workflow, role: role("developer") })).not.toContain("previous");
+  });
+
+  test("writing a bad previous throws", () => {
+    expect(() => writeHandoff({ state: { ...build, previous: 0 }, workflow, role: role("developer") })).toThrow();
   });
 });

@@ -31,7 +31,12 @@ hands a step to a role. It has a header line (`🧭 Centaur · <step>`), the acc
 link), the line `Step <step> starts (round <n>): <role>` with the people for a person's role, and, for a
 person's role, the results to choose from. It ends with a hidden state line, `<!-- centaur-state: {...} -->`,
 which records the step, its round, the result that led to it and the agent step that last pushed to the pull
-request, and then the signature line. Centaur trusts only its latest correctly signed handoff. The code is in
+request, and the comment ID of the handoff before it (`previous`; none on the first), and then the signature line.
+**Only handoffs posted by the orchestrator App count**; a correctly signed copy posted by anyone else, the agent
+App included, is just a comment. The orchestrator's handoffs form a **chain**: the first has no `previous` and each
+later one names the one before it. Centaur trusts the last handoff of an unbroken chain. If a handoff doesn't fit
+the chain, the pass adds `centaur:paused` and posts one comment (marked `<!-- centaur-broken-chain -->`) saying
+the handoff record is out of order and a person must check it. The code is in
 `packages/orchestrator/src/handoff.ts` and `handoff-signature.ts`.
 
 **Answering `need_input`.** When an agent's accepted result is `need_input`, the pass adds `centaur:need-input`
@@ -45,7 +50,7 @@ issue when the accepted result isn't `need_input` is removed. The code is in `pa
 ## Results that don't count
 
 On each pass the orchestrator reads the issue's comments and decides where it stands, without calling GitHub
-(`assessIssue` in `packages/orchestrator/src/assess.ts`). It trusts only the latest correctly signed handoff,
+(`assessIssue` in `packages/orchestrator/src/assess.ts`). It trusts only the latest correctly signed handoff of the orchestrator App's unbroken chain,
 and only comments after it matter. The first valid result after it counts. Signed handoffs are never results.
 
 - **From the agent App (an agent's step):** a result with a missing or wrong job code is marked
@@ -85,13 +90,16 @@ Build once, then run one pass over one issue as Centaur's **orchestrator App**:
 npm run build -w @centaur/orchestrator
 CENTAUR_GITHUB_TOKEN=<installation token> \
 CENTAUR_KEY_FILE=<path of the key file> \
-CENTAUR_BOT_LOGIN=<the App's bot login> \
+CENTAUR_ORCHESTRATOR_LOGIN=<the orchestrator App's bot login> \
+CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   node packages/orchestrator/dist/cli.js pass <issue> --repo <owner/name> --config <dir> [--dry-run]
 ```
 
 - `CENTAUR_GITHUB_TOKEN` is an installation token of the **orchestrator App** that you made yourself; the command never creates tokens.
 - `CENTAUR_KEY_FILE` holds the orchestrator's key as raw bytes, at least 32.
-- `CENTAUR_BOT_LOGIN` is the bot login of the App that posts handoffs, for example `centaur-app[bot]`.
+- `CENTAUR_ORCHESTRATOR_LOGIN` is the bot login of the orchestrator App, which posts handoffs, for example
+  `centaur-teamwork-orchestrator[bot]`. `CENTAUR_AGENT_LOGIN` is the bot login of the agent App, for example
+  `centaur-teamwork-agent[bot]`. Both are required.
 - `--config` is a directory laid out like `.centaur/` (`centaur.yaml`, `workflow.yaml`, `roles/*.md`).
 - The command prints the report as JSON on one line. With `--dry-run` it reads from GitHub but only prints each
   write it would make, one per line, before the report.

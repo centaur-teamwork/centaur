@@ -17,8 +17,9 @@ const key = new Uint8Array(32).fill(7);
 const repo = "o/r";
 const issue = 37;
 const BOT = "centaur-teamwork-agent[bot]";
+const ORCH = "centaur-teamwork-orchestrator[bot]";
 const people = { "product-owner": ["alice"], maintainer: ["maya"] };
-const ctx: PassContext = { key, repository: repo, workflow, roles, people, botLogin: BOT };
+const ctx: PassContext = { key, repository: repo, workflow, roles, people, orchestratorLogin: ORCH, agentLogin: BOT };
 
 function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", labels: string[] = [], perms: Record<string, string> = {}) {
   const comments = [...initial];
@@ -29,7 +30,7 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
     async listComments() { return comments.map((c) => ({ ...c })); },
     async postComment(_i: number, body: string) {
       const id = f.nextId++;
-      comments.push({ id, url: `u${id}`, author: BOT, isApp: true, body });
+      comments.push({ id, url: `u${id}`, author: ORCH, isApp: true, body });
       return { id, url: `u${id}` };
     },
     async editComment(id: number, body: string) { comments.find((c) => c.id === id)!.body = body; },
@@ -46,7 +47,7 @@ const handoffBody = (state: HandoffState) => {
   const text = writeHandoff({ state, workflow, role, people: people[workflow.steps[state.step]!.role as keyof typeof people] ?? [] });
   return signHandoff(key, repo, issue, text);
 };
-const handoff = (id: number, state: HandoffState): GitHubComment => ({ id, url: `u${id}`, author: BOT, isApp: true, body: handoffBody(state) });
+const handoff = (id: number, state: HandoffState): GitHubComment => ({ id, url: `u${id}`, author: ORCH, isApp: true, body: handoffBody(state) });
 const agent = (id: number, title: string, step: string, result: string, code: string, author = BOT): GitHubComment => ({
   id, url: `u${id}`, author, isApp: true,
   body: `🤖 ${title} · ${step}\n\n${result}\n\nDone.\n\n<!-- centaur-job: ${code} -->`,
@@ -61,7 +62,7 @@ describe("runPass", () => {
     expect(r).toEqual({ outcome: "handoff", commentId: 1000, marked: [], replied: [] });
     const body = c.comments.at(-1)!.body;
     const text = readSignedHandoff(key, repo, issue, body)!;
-    expect(readHandoffState(text, workflow)).toEqual({ step: "agent_review", round: 1, result_url: "u11", result: "pr_ready" });
+    expect(readHandoffState(text, workflow)).toEqual({ step: "agent_review", round: 1, result_url: "u11", result: "pr_ready", previous: 10 });
     expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
     expect(c.comments).toHaveLength(3);
   });
@@ -139,6 +140,34 @@ describe("runPass", () => {
     expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_handoff" });
   });
 
+  describe("chain", () => {
+    test("three handoffs in a row form a chain", async () => {
+      const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+      await runPass(c, ctx, issue);
+      c.comments.push(agent(1001, "Reviewer", "agent_review", "/review_passed", code(1000)));
+      await runPass(c, ctx, issue);
+      const states = c.comments
+        .map((x) => readSignedHandoff(key, repo, issue, x.body))
+        .filter((t): t is string => t !== undefined)
+        .map((t) => readHandoffState(t, workflow)!);
+      expect(states.map((x) => x.previous)).toEqual([undefined, 10, 1000]);
+    });
+
+    test("a broken chain pauses once with one comment; the next pass does nothing", async () => {
+      const c = fake([handoff(10, { step: "build", round: 1 }), handoff(11, { step: "build", round: 1, previous: 99 })]);
+      expect(await runPass(c, ctx, issue)).toEqual({ outcome: "paused", marked: [], replied: [] });
+      expect(c.labels).toEqual(["centaur:paused"]);
+      expect(c.comments).toHaveLength(3);
+      expect(c.comments.at(-1)!.body).toContain("out of order");
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
+      expect(c.comments).toHaveLength(3);
+      // Even if the label is removed, the explanation is not posted twice.
+      c.labels = [];
+      await runPass(c, ctx, issue);
+      expect(c.comments).toHaveLength(3);
+    });
+  });
+
   describe("need_input", () => {
     const base = () => [handoff(10, { step: "build", round: 2, last_push: "build" }), agent(11, "Developer", "build", "/need_input", code(10))];
     const perms = { maya: "write", ann: "read", boss: "admin", mo: "maintain" };
@@ -159,7 +188,7 @@ describe("runPass", () => {
       const text = readSignedHandoff(key, repo, issue, c.comments.at(-1)!.body)!;
       expect(text).toContain("Accepted: [/need_input](u11)\nAnswer: u12\n");
       expect(readHandoffState(text, workflow)).toEqual({
-        step: "build", round: 2, result: "need_input", result_url: "u11", answer_url: "u12", last_push: "build",
+        step: "build", round: 2, result: "need_input", result_url: "u11", answer_url: "u12", last_push: "build", previous: 10,
       });
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
       expect(c.comments).toHaveLength(4);

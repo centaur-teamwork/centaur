@@ -10,8 +10,6 @@ Centaur needs **two GitHub Apps**, not one:
 of an old one, and so rewind the issue. A signature alone can't stop that. With a separate orchestrator App, agents
 can't touch its comments, and Centaur trusts only handoffs that App posted.
 
-Until a following change makes the code do this, the code still reads the bot login from `CENTAUR_BOT_LOGIN`.
-
 ## Minimum settings
 
 Give each App these permissions and no others.

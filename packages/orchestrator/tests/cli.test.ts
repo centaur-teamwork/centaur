@@ -9,6 +9,7 @@ import type { CliIo } from "../src/cli.js";
 
 const TOKEN = "ghs_secrettoken123";
 const BOT = "centaur-app[bot]";
+const ORCH = "centaur-teamwork-orchestrator[bot]";
 const repo = "o/r";
 const issue = 12;
 const key = new Uint8Array(32).fill(9);
@@ -32,7 +33,7 @@ function fake(comments: GitHubComment[]) {
     async postComment(_i: number, body: string) {
       f.writes++;
       const id = 1000 + f.comments.length;
-      f.comments.push({ id, url: `u${id}`, author: BOT, isApp: true, body });
+      f.comments.push({ id, url: `u${id}`, author: ORCH, isApp: true, body });
       return { id, url: `u${id}` };
     },
     async editComment() { f.writes++; },
@@ -49,7 +50,7 @@ function handoffComments(): GitHubComment[] {
   const role = cfg.roles[cfg.workflow.steps["build"]!.role]!;
   const body = signHandoff(key, repo, issue, writeHandoff({ state, workflow: cfg.workflow, role, people: [] }));
   return [
-    { id: 10, url: "u10", author: BOT, isApp: true, body },
+    { id: 10, url: "u10", author: ORCH, isApp: true, body },
     {
       id: 11, url: "u11", author: BOT, isApp: true,
       body: `🤖 Developer · build\n\n/pr_ready\n\nDone.\n\n<!-- centaur-job: ${jobCode(key, repo, issue, 10)} -->`,
@@ -66,7 +67,7 @@ function run(argv: string[], client: GitHubClient, env: Record<string, string | 
     readFile: async () => keyBytes,
     createClient: () => client,
   };
-  const e = { CENTAUR_GITHUB_TOKEN: TOKEN, CENTAUR_KEY_FILE: "/k", CENTAUR_BOT_LOGIN: BOT, ...env };
+  const e = { CENTAUR_GITHUB_TOKEN: TOKEN, CENTAUR_KEY_FILE: "/k", CENTAUR_ORCHESTRATOR_LOGIN: ORCH, CENTAUR_AGENT_LOGIN: BOT, ...env };
   return main(argv, e, io).then((code) => ({ code, out, err }));
 }
 
@@ -98,9 +99,10 @@ describe("cli", () => {
     expect(r.err.join("\n")).toContain("CENTAUR_GITHUB_TOKEN");
   });
 
-  test("missing key file variable, missing bot login and short key give status 1", async () => {
+  test("missing key file variable, missing orchestrator or agent login and short key give status 1", async () => {
     expect((await run(args(), fake([]), { CENTAUR_KEY_FILE: undefined })).code).toBe(1);
-    expect((await run(args(), fake([]), { CENTAUR_BOT_LOGIN: "" })).code).toBe(1);
+    expect((await run(args(), fake([]), { CENTAUR_ORCHESTRATOR_LOGIN: "" })).code).toBe(1);
+    expect((await run(args(), fake([]), { CENTAUR_AGENT_LOGIN: undefined })).code).toBe(1);
     expect((await run(args(), fake([]), {}, new Uint8Array(31))).code).toBe(1);
   });
 

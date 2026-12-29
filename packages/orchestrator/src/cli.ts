@@ -21,9 +21,10 @@ const USAGE = `Usage: centaur-orchestrator pass <issue> --repo <owner/name> --co
 Runs one pass over one issue.
 
 Environment:
-  CENTAUR_GITHUB_TOKEN  installation token of Centaur's GitHub App
+  CENTAUR_GITHUB_TOKEN  installation token of the orchestrator App
   CENTAUR_KEY_FILE      path of the orchestrator's key file (raw bytes, at least 32)
-  CENTAUR_BOT_LOGIN     login of the App's bot, for example centaur-app[bot]`;
+  CENTAUR_ORCHESTRATOR_LOGIN  login of the orchestrator App's bot, for example centaur-teamwork-orchestrator[bot]
+  CENTAUR_AGENT_LOGIN         login of the agent App's bot, for example centaur-teamwork-agent[bot]`;
 
 class UserError extends Error {}
 
@@ -98,11 +99,13 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
 
     const token = env["CENTAUR_GITHUB_TOKEN"];
     const keyFile = env["CENTAUR_KEY_FILE"];
-    const botLogin = env["CENTAUR_BOT_LOGIN"];
+    const orchestratorLogin = env["CENTAUR_ORCHESTRATOR_LOGIN"];
+    const agentLogin = env["CENTAUR_AGENT_LOGIN"];
     for (const [name, value] of [
       ["CENTAUR_GITHUB_TOKEN", token],
       ["CENTAUR_KEY_FILE", keyFile],
-      ["CENTAUR_BOT_LOGIN", botLogin],
+      ["CENTAUR_ORCHESTRATOR_LOGIN", orchestratorLogin],
+      ["CENTAUR_AGENT_LOGIN", agentLogin],
     ] as const) {
       if (value === undefined || value === "") throw new UserError(`${name} is required.`);
     }
@@ -120,7 +123,7 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
     if (parsed.values["dry-run"] === true) client = dryRun(client, io.stdout);
     const report = await runPass(
       client,
-      { key, repository: repo, workflow, roles, people: settings.people, botLogin: botLogin! },
+      { key, repository: repo, workflow, roles, people: settings.people, orchestratorLogin: orchestratorLogin!, agentLogin: agentLogin! },
       issue,
     );
     io.stdout(JSON.stringify(report));

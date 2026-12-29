@@ -20,16 +20,16 @@ const ctx: AssessContext = { key, repository: repo, issue, workflow, roles, peop
 const handoff = (id: number, state: HandoffState, signKey = key): IssueComment => {
   const role = roles[workflow.steps[state.step]!.role]!;
   const text = writeHandoff({ state, workflow, role, people: ["alice"] });
-  return { id, url: `u${id}`, author: "app", isApp: true, body: signHandoff(signKey, repo, issue, text) };
+  return { id, url: `u${id}`, author: "orch", isApp: false, isOrchestrator: true, body: signHandoff(signKey, repo, issue, text) };
 };
 const build: HandoffState = { step: "build", round: 1 };
 const review: HandoffState = { step: "requirements_review", round: 1 };
 const agentResult = (id: number, code: string, result = "/pr_ready"): IssueComment => ({
-  id, url: `u${id}`, author: "app", isApp: true,
+  id, url: `u${id}`, author: "app", isApp: true, isOrchestrator: false,
   body: `🤖 Developer · build\n\n${result}\n\nDone.\n\n<!-- centaur-job: ${code} -->`,
 });
 const person = (id: number, author: string, body: string, isApp = false): IssueComment => ({
-  id, url: `u${id}`, author, isApp, body,
+  id, url: `u${id}`, author, isApp, isOrchestrator: false, body,
 });
 const code = (id: number) => jobCode(key, repo, issue, id);
 
@@ -46,12 +46,13 @@ describe("assessIssue", () => {
       handoff: { commentId: 10, state: build },
       accepted: { name: "pr_ready", url: "u12", commentId: 12 },
       actions: [{ kind: "mark", commentId: 13, reason: expect.any(String), pause: false }],
+      broken: [],
     });
   });
 
   test("agent step: wrong code pauses; earlier handoff's code doesn't; invalid pauses", () => {
     const r = assessIssue(
-      [handoff(5, build), handoff(10, build), agentResult(11, "0".repeat(32)), agentResult(12, code(5)), agentResult(13, code(10), "/nope")],
+      [handoff(5, build), handoff(10, { ...build, previous: 5 }), agentResult(11, "0".repeat(32)), agentResult(12, code(5)), agentResult(13, code(10), "/nope")],
       ctx,
     );
     if (r.kind !== "handoff") throw new Error();
@@ -96,9 +97,43 @@ describe("assessIssue", () => {
   });
 
   test("only comments after the latest handoff count", () => {
-    const r = assessIssue([handoff(10, build), agentResult(11, code(10)), handoff(12, review), person(13, "alice", "/not_planned")], ctx);
+    const r = assessIssue([handoff(10, build), agentResult(11, code(10)), handoff(12, { ...review, previous: 10 }), person(13, "alice", "/not_planned")], ctx);
     expect(r).toMatchObject({ handoff: { commentId: 12, state: review }, accepted: { name: "not_planned", commentId: 13 }, actions: [] });
-    const s = assessIssue([handoff(10, build), agentResult(11, code(10)), handoff(12, review)], ctx);
+    const s = assessIssue([handoff(10, build), agentResult(11, code(10)), handoff(12, { ...review, previous: 10 })], ctx);
     expect((s as { accepted?: unknown }).accepted).toBeUndefined();
+  });
+
+  describe("orchestrator trust and chain", () => {
+    const asPerson = (c: IssueComment): IssueComment => ({ ...c, author: "mallory", isApp: false, isOrchestrator: false });
+    const asAgent = (c: IssueComment): IssueComment => ({ ...c, author: "agent", isApp: true, isOrchestrator: false });
+
+    test("a copy posted by a person or the agent App is ignored", () => {
+      const first = handoff(10, build);
+      const copy = handoff(11, review);
+      for (const make of [asPerson, asAgent]) {
+        const r = assessIssue([first, agentResult(12, code(10)), make(copy)], ctx);
+        expect(r).toMatchObject({ handoff: { commentId: 10 }, accepted: { commentId: 12 }, broken: [] });
+      }
+      expect(assessIssue([asPerson(first)], ctx)).toEqual({ kind: "no_handoff" });
+    });
+
+    test("a chain of three is sound; the last is the latest", () => {
+      const r = assessIssue(
+        [handoff(10, build), handoff(20, { ...review, previous: 10 }), handoff(30, { ...build, round: 2, previous: 20 })],
+        ctx,
+      );
+      expect(r).toMatchObject({ handoff: { commentId: 30 }, broken: [] });
+    });
+
+    test("a wrong or missing previous is reported and doesn't become the latest", () => {
+      const a = handoff(10, build);
+      const b = handoff(20, { ...review, previous: 10 });
+      expect(assessIssue([a, b, handoff(30, { ...build, previous: 10 })], ctx)).toMatchObject({ handoff: { commentId: 20 }, broken: [30] });
+      expect(assessIssue([a, b, handoff(30, build)], ctx)).toMatchObject({ handoff: { commentId: 20 }, broken: [30] });
+    });
+
+    test("a first handoff with a previous is broken", () => {
+      expect(assessIssue([handoff(10, { ...build, previous: 5 })], ctx)).toEqual({ kind: "no_handoff", broken: [10] });
+    });
   });
 });

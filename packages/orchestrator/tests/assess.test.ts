@@ -20,16 +20,16 @@ const ctx: AssessContext = { key, repository: repo, issue, workflow, roles, peop
 const handoff = (id: number, state: HandoffState, signKey = key): IssueComment => {
   const role = roles[workflow.steps[state.step]!.role]!;
   const text = writeHandoff({ state, workflow, role, people: ["alice"] });
-  return { id, url: `u${id}`, author: "orch", isApp: false, isOrchestrator: true, body: signHandoff(signKey, repo, issue, text) };
+  return { id, url: `u${id}`, author: "orch", isApp: false, isOrchestrator: true, createdAt: "2026-01-01T00:00:00Z", body: signHandoff(signKey, repo, issue, text) };
 };
 const build: HandoffState = { step: "build", round: 1 };
 const review: HandoffState = { step: "requirements_review", round: 1 };
 const agentResult = (id: number, code: string, result = "/pr_ready"): IssueComment => ({
-  id, url: `u${id}`, author: "app", isApp: true, isOrchestrator: false,
+  id, url: `u${id}`, author: "app", isApp: true, isOrchestrator: false, createdAt: "2026-01-01T00:00:00Z",
   body: `🤖 Developer · build\n\n${result}\n\nDone.\n\n<!-- centaur-job: ${code} -->`,
 });
 const person = (id: number, author: string, body: string, isApp = false): IssueComment => ({
-  id, url: `u${id}`, author, isApp, isOrchestrator: false, body,
+  id, url: `u${id}`, author, isApp, isOrchestrator: false, createdAt: "2026-01-01T00:00:00Z", body,
 });
 const code = (id: number) => jobCode(key, repo, issue, id);
 

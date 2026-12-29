@@ -24,6 +24,41 @@ const reviewText = () =>
   writeHandoff({ state: review, workflow, role: role("maintainer"), people: ["alice", "bob"] });
 const firstText = () => writeHandoff({ state: first, workflow, role: role("product-analyst") });
 
+describe("checks fields", () => {
+  const head = "abcdef0123456789abcdef0123456789abcdef01";
+  const failed: HandoffState = { step: "build", round: 2, result_url: URL1, result: "checks_failed", last_push: "build", checks_failures: 2 };
+
+  test("the Checks failed line follows the accepted line, and checks_failures round-trips", () => {
+    const t = writeHandoff({ state: failed, workflow, role: role("developer"), checks: { pr: 7, head } });
+    const lines = t.split("\n");
+    expect(lines[2]).toBe(`Accepted: [/checks_failed](${URL1})`);
+    expect(lines[3]).toBe("Checks failed on #7 at commit abcdef0.");
+    expect(readHandoffState(t, workflow)).toEqual(failed);
+  });
+
+  test("no checks input: no line; checks_failures is left out when absent", () => {
+    expect(buildText()).not.toContain("Checks failed");
+    expect(buildText()).not.toContain("checks_failures");
+  });
+
+  test("bad values are refused", () => {
+    for (const checks_failures of [0, 1.5, -1]) {
+      expect(() => writeHandoff({ state: { ...failed, checks_failures }, workflow, role: role("developer") })).toThrow();
+    }
+    expect(() => writeHandoff({ state: failed, workflow, role: role("developer"), checks: { pr: 0, head } })).toThrow();
+    expect(() => writeHandoff({ state: failed, workflow, role: role("developer"), checks: { pr: 7, head: "abc" } })).toThrow();
+    expect(() => writeHandoff({ state: build, workflow, role: role("developer"), checks: { pr: 7, head } })).not.toThrow();
+    expect(() => writeHandoff({ state: first, workflow, role: role("product-analyst"), checks: { pr: 7, head } })).toThrow();
+  });
+
+  test("an invalid checks_failures in a state line is not read", () => {
+    for (const bad of ["0", "1.5", '"2"']) {
+      const t = buildText().replace('"result":"design_approved"', `"result":"design_approved","checks_failures":${bad}`);
+      expect(readHandoffState(t, workflow)).toBeUndefined();
+    }
+  });
+});
+
 describe("writeHandoff", () => {
   test("agent step after a result", () => {
     const t = buildText();

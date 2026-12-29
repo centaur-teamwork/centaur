@@ -19,6 +19,8 @@ export interface IssueComment {
   /** Whether the author is the orchestrator App. */
   isOrchestrator: boolean;
   body: string;
+  /** When the comment was created: an ISO 8601 string. */
+  createdAt: string;
 }
 
 export interface AssessContext {

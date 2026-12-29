@@ -30,6 +30,7 @@ function fake(responses: Array<{ status?: number; body?: unknown; link?: string 
 
 const raw = (id: number, login: string, type: string, body: string) => ({
   id,
+  created_at: `2026-01-0${id}T10:00:00Z`,
   html_url: `https://github.com/o/r/issues/5#issuecomment-${id}`,
   user: { login, type },
   body,
@@ -43,8 +44,8 @@ describe("listComments", () => {
       { body: [raw(2, "centaur[bot]", "Bot", "b")] },
     ]);
     expect(await client.listComments(5)).toEqual([
-      { id: 1, url: "https://github.com/o/r/issues/5#issuecomment-1", author: "ann", isApp: false, body: "a" },
-      { id: 2, url: "https://github.com/o/r/issues/5#issuecomment-2", author: "centaur[bot]", isApp: true, body: "b" },
+      { id: 1, url: "https://github.com/o/r/issues/5#issuecomment-1", author: "ann", isApp: false, body: "a", createdAt: "2026-01-01T10:00:00Z" },
+      { id: 2, url: "https://github.com/o/r/issues/5#issuecomment-2", author: "centaur[bot]", isApp: true, body: "b", createdAt: "2026-01-02T10:00:00Z" },
     ]);
     expect(calls.map((c) => c.url)).toEqual([`${BASE}/issues/5/comments?per_page=100`, next]);
     for (const c of calls) {

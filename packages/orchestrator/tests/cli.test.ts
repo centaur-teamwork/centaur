@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { loadConfigDir, signHandoff, writeHandoff, jobCode } from "../src/index.js";
-import type { GitHubClient, GitHubComment, HandoffState } from "../src/index.js";
+import type { ChecksResult, GitHubClient, GitHubComment, HandoffState, PullRequestInfo } from "../src/index.js";
 import { main } from "../src/cli.js";
 import type { CliIo } from "../src/cli.js";
 
@@ -33,7 +33,7 @@ function fake(comments: GitHubComment[]) {
     async postComment(_i: number, body: string) {
       f.writes++;
       const id = 1000 + f.comments.length;
-      f.comments.push({ id, url: `u${id}`, author: ORCH, isApp: true, body });
+      f.comments.push({ id, url: `u${id}`, author: ORCH, isApp: true, createdAt: "2026-01-01T00:00:00Z", body });
       return { id, url: `u${id}` };
     },
     async editComment() { f.writes++; },
@@ -41,8 +41,8 @@ function fake(comments: GitHubComment[]) {
     async removeLabel(_i: number, l: string) { f.writes++; f.labels = f.labels.filter((x) => x !== l); },
     async getPermission() { return "none" as const; },
     async closeIssue(_i: number, r: string) { f.writes++; f.closed = r; },
-    async findPullRequest() { return undefined; },
-    async getChecks() { return "none" as const; },
+    async findPullRequest(): Promise<PullRequestInfo | undefined> { return undefined; },
+    async getChecks(): Promise<ChecksResult> { return "none"; },
   };
   return f satisfies GitHubClient & object;
 }
@@ -52,9 +52,9 @@ function handoffComments(): GitHubComment[] {
   const role = cfg.roles[cfg.workflow.steps["build"]!.role]!;
   const body = signHandoff(key, repo, issue, writeHandoff({ state, workflow: cfg.workflow, role, people: [] }));
   return [
-    { id: 10, url: "u10", author: ORCH, isApp: true, body },
+    { id: 10, url: "u10", author: ORCH, isApp: true, createdAt: "2026-01-01T00:00:00Z", body },
     {
-      id: 11, url: "u11", author: BOT, isApp: true,
+      id: 11, url: "u11", author: BOT, isApp: true, createdAt: "2026-01-01T00:00:00Z",
       body: `🤖 Developer · build\n\n/pr_ready\n\nDone.\n\n<!-- centaur-job: ${jobCode(key, repo, issue, 10)} -->`,
     },
   ];
@@ -83,6 +83,28 @@ describe("cli", () => {
     expect(r.out).toHaveLength(1);
     expect(JSON.parse(r.out[0]!)).toMatchObject({ outcome: "handoff" });
     expect(c.comments).toHaveLength(3);
+  });
+
+  test("pass passes the settings' checks limits: old pending checks time out, a 4th failure stops", async () => {
+    const head = "a".repeat(40);
+    const pr = { number: 3, state: "open" as const, head, headAuthor: BOT };
+    const pending = fake(handoffComments());
+    pending.findPullRequest = async () => pr;
+    pending.getChecks = async () => "pending" as const;
+    const r = await run(args(), pending);
+    expect(JSON.parse(r.out[0]!)).toMatchObject({ outcome: "checks_timeout" });
+    expect(pending.labels).toEqual(["centaur:paused"]);
+
+    const state: HandoffState = { step: "build", round: 1, result_url: "u1", result: "checks_failed", last_push: "build", head, checks_failures: 3 };
+    const role = cfg.roles[cfg.workflow.steps["build"]!.role]!;
+    const body = signHandoff(key, repo, issue, writeHandoff({ state, workflow: cfg.workflow, role, people: [] }));
+    const comments = handoffComments();
+    comments[0] = { ...comments[0]!, body };
+    const failed = fake(comments);
+    failed.findPullRequest = async () => pr;
+    failed.getChecks = async () => "failed" as const;
+    const r2 = await run(args(), failed);
+    expect(JSON.parse(r2.out[0]!)).toMatchObject({ outcome: "checks_limit" });
   });
 
   test("--dry-run prints the write and changes nothing", async () => {

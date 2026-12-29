@@ -10,3 +10,4 @@ export { buildAgentPrompt } from "./agent-prompt.js";
 export type { AgentPromptInput } from "./agent-prompt.js";
 export { parseSettings, SettingsFileError } from "./settings.js";
 export type { Settings } from "./settings.js";
+export { jobCode, checkJobCode } from "./job-code.js";

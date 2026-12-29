@@ -57,6 +57,19 @@ const WRITE_PERMISSIONS: readonly string[] = ["write", "maintain", "admin"];
 const brokenLine = "<!-- centaur-broken-chain -->";
 const replyLine = (id: number) => `<!-- centaur-reply: ${id} -->`;
 
+/** The issue's pull request head, and the step to note as `last_push` (the current one if an agent moved the head). */
+async function trackHead(client: GitHubClient, context: PassContext, issue: number, state: HandoffState): Promise<{ head?: string; lastPush?: string }> {
+  const pr = await client.findPullRequest(`centaur/issue-${issue}`);
+  if (pr === undefined) return {};
+  const roleName = context.workflow.steps[state.step]!.role;
+  const played = Object.hasOwn(context.roles, roleName) ? context.roles[roleName]!.kind : undefined;
+  const moved = pr.head !== state.head;
+  if (played === "ai" && moved && pr.headAuthor !== "" && pr.headAuthor.toLowerCase() === context.agentLogin.toLowerCase()) {
+    return { head: pr.head, lastPush: state.step };
+  }
+  return { head: pr.head };
+}
+
 /** One pass over an issue: reads it, decides where it stands, and acts once. Safe to run again. */
 export async function runPass(client: GitHubClient, context: PassContext, issue: number): Promise<PassReport> {
   const marked: number[] = [];
@@ -146,7 +159,10 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
       return done({ outcome: "need_input_asked" });
     }
     const next: HandoffState = { step: state.step, round: state.round, result: "need_input", result_url: accepted.url, answer_url: answer.url };
-    if (state.last_push !== undefined) next.last_push = state.last_push;
+    const tracked = await trackHead(client, context, issue, state);
+    const lastPush = tracked.lastPush ?? state.last_push;
+    if (lastPush !== undefined) next.last_push = lastPush;
+    if (tracked.head !== undefined) next.head = tracked.head;
     next.previous = assessment.handoff.commentId;
     const roleName = step.role;
     if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
@@ -181,7 +197,10 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     return done({ outcome: "limit_reached" });
   }
 
+  const tracked = await trackHead(client, context, issue, assessment.handoff.state);
   const state: HandoffState = { ...transition.state, previous: assessment.handoff.commentId };
+  if (tracked.lastPush !== undefined) state.last_push = tracked.lastPush;
+  if (tracked.head !== undefined) state.head = tracked.head;
   const roleName = context.workflow.steps[state.step]!.role;
   if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
   const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];

@@ -67,6 +67,77 @@ describe("listComments", () => {
   });
 });
 
+const SHA = "c".repeat(40);
+const run = (conclusion: string | null, status = "completed") => ({ status, conclusion });
+const checks = (runs: unknown[], state: string, total: number) => [{ body: { check_runs: runs } }, { body: { state, total_count: total } }];
+
+describe("getChecks", () => {
+  test.each([
+    ["failure run", [run("failure"), run("success")], "success", 1, "failed"],
+    ["timed_out", [run("timed_out")], "success", 0, "failed"],
+    ["cancelled", [run("cancelled")], "pending", 0, "failed"],
+    ["action_required", [run("action_required")], "pending", 0, "failed"],
+    ["startup_failure", [run("startup_failure")], "pending", 0, "failed"],
+    ["status failure", [run("success")], "failure", 1, "failed"],
+    ["status error", [], "error", 1, "failed"],
+    ["run in progress", [run(null, "in_progress"), run("success")], "pending", 0, "pending"],
+    ["run queued", [run(null, "queued")], "pending", 0, "pending"],
+    ["pending status", [run("success")], "pending", 1, "pending"],
+    ["runs passed", [run("success"), run("skipped"), run("neutral")], "pending", 0, "passed"],
+    ["status only", [], "success", 2, "passed"],
+    ["nothing", [], "pending", 0, "none"],
+  ])("%s", async (_n, runs, state, total, expected) => {
+    const { calls, client } = fake(checks(runs, state, total));
+    expect(await client.getChecks(SHA)).toBe(expected);
+    expect(calls.map((c) => c.url)).toEqual([`${BASE}/commits/${SHA}/check-runs?per_page=100`, `${BASE}/commits/${SHA}/status`]);
+  });
+
+  test("reads every page of check runs", async () => {
+    const next = `${BASE}/commits/${SHA}/check-runs?per_page=100&page=2`;
+    const { calls, client } = fake([
+      { body: { check_runs: [run("success")] }, link: `<${next}>; rel="next"` },
+      { body: { check_runs: [run("failure")] } },
+      { body: { state: "pending", total_count: 0 } },
+    ]);
+    expect(await client.getChecks(SHA)).toBe("failed");
+    expect(calls).toHaveLength(3);
+  });
+
+  test("rejects a bad SHA", async () => {
+    const { calls, client } = fake([]);
+    for (const bad of ["abc", "A".repeat(40), `${"a".repeat(39)}/`, ""]) await expect(client.getChecks(bad)).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("findPullRequest", () => {
+  const pull = (o: object) => ({ number: 7, state: "open", merged_at: null, head: { sha: SHA }, ...o });
+
+  test("maps the pull request and the head author", async () => {
+    const { calls, client } = fake([{ body: [pull({})] }, { body: { author: { login: "bot[bot]" } } }]);
+    expect(await client.findPullRequest("centaur/issue-5")).toEqual({ number: 7, state: "open", head: SHA, headAuthor: "bot[bot]" });
+    expect(calls.map((c) => c.url)).toEqual([
+      `${BASE}/pulls?head=o%3Acentaur%2Fissue-5&state=all&sort=created&direction=desc&per_page=1`,
+      `${BASE}/commits/${SHA}`,
+    ]);
+  });
+
+  test("merged_at makes it merged; closed stays closed; no linked author is empty", async () => {
+    const a = fake([{ body: [pull({ state: "closed", merged_at: "2024-01-01T00:00:00Z" })] }, { body: { author: null } }]);
+    expect(await a.client.findPullRequest("b")).toMatchObject({ state: "merged", headAuthor: "" });
+    const b = fake([{ body: [pull({ state: "closed" })] }, { body: {} }]);
+    expect(await b.client.findPullRequest("b")).toMatchObject({ state: "closed", headAuthor: "" });
+  });
+
+  test("returns nothing without a match, and refuses unsafe branches", async () => {
+    const { calls, client } = fake([{ body: [] }]);
+    expect(await client.findPullRequest("centaur/issue-5")).toBeUndefined();
+    expect(calls).toHaveLength(1);
+    for (const bad of ["", "a&b", "a b", "../x", "a#b", "a?b=1"]) await expect(client.findPullRequest(bad)).rejects.toThrow();
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("getIssue", () => {
   test("maps state and label names", async () => {
     const { calls, client } = fake([

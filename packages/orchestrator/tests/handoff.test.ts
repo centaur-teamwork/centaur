@@ -83,6 +83,9 @@ describe("readHandoffState", () => {
     ["string round", line('{"step":"build","round":"1"}')],
     ["bad url type", line('{"step":"build","round":1,"result_url":3}')],
     ["bad last_push type", line('{"step":"build","round":1,"last_push":[]}')],
+    ["head too short", line('{"step":"build","round":1,"head":"abc"}')],
+    ["head uppercase", line(`{"step":"build","round":1,"head":"${"A".repeat(40)}"}`)],
+    ["head not a string", line('{"step":"build","round":1,"head":5}')],
     ["not an object", line("[1]")],
     ["previous 0", line(`{"step":"build","round":1,"previous":0}`)],
     ["previous fractional", line(`{"step":"build","round":1,"previous":1.5}`)],
@@ -90,6 +93,14 @@ describe("readHandoffState", () => {
     ["previous unsafe", line(`{"step":"build","round":1,"previous":9007199254740992}`)],
   ])("nothing for %s", (_n, text) => {
     expect(readHandoffState(text, workflow)).toBeUndefined();
+  });
+
+  test("head round trip; bad head not written", () => {
+    const head = "0123456789abcdef".repeat(2) + "01234567";
+    const state: HandoffState = { ...build, head };
+    const text = writeHandoff({ state, workflow, role: role("developer") });
+    expect(readHandoffState(text, workflow)).toEqual(state);
+    expect(() => writeHandoff({ state: { ...build, head: "xyz" }, workflow, role: role("developer") })).toThrow();
   });
 
   test("signed round trip", () => {

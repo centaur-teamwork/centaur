@@ -13,6 +13,8 @@ export interface HandoffState {
   result?: string;
   /** The agent step that last pushed to the pull request; none before any push. */
   last_push?: string;
+  /** SHA (40 lowercase hex characters) of the pull request's head when the handoff was posted; none without a pull request. */
+  head?: string;
   /** URL of the answer that restarted the step after `need_input`. Given only in the restarting handoff. */
   answer_url?: string;
   /** Comment ID of the handoff this one follows; none on the first handoff of the issue. */
@@ -40,6 +42,9 @@ export function writeHandoff(input: HandoffInput): string {
   }
   if (state.previous !== undefined && !(Number.isSafeInteger(state.previous) && state.previous > 0)) {
     throw new Error(`The previous handoff must be a comment ID above 0, not ${show(state.previous)}.`);
+  }
+  if (state.head !== undefined && !/^[0-9a-f]{40}$/.test(state.head)) {
+    throw new Error(`The head must be 40 lowercase hex characters, not ${show(state.head)}.`);
   }
   if (state.result_url !== undefined && !state.result) {
     throw new Error("A result URL needs the result's name.");
@@ -71,6 +76,7 @@ function stateJson(state: HandoffState): Record<string, unknown> {
   if (state.result_url !== undefined) json.result_url = state.result_url;
   if (state.result !== undefined) json.result = state.result;
   if (state.last_push !== undefined) json.last_push = state.last_push;
+  if (state.head !== undefined) json.head = state.head;
   if (state.answer_url !== undefined) json.answer_url = state.answer_url;
   if (state.previous !== undefined) json.previous = state.previous;
   return json;
@@ -98,6 +104,7 @@ export function readHandoffState(text: string, workflow: Workflow): HandoffState
   for (const key of ["result_url", "result", "last_push", "answer_url"]) {
     if (o[key] !== undefined && typeof o[key] !== "string") return undefined;
   }
+  if (o.head !== undefined && (typeof o.head !== "string" || !/^[0-9a-f]{40}$/.test(o.head))) return undefined;
   if (o.previous !== undefined && (typeof o.previous !== "number" || !Number.isSafeInteger(o.previous) || o.previous < 1)) {
     return undefined;
   }
@@ -106,6 +113,7 @@ export function readHandoffState(text: string, workflow: Workflow): HandoffState
   if (o.result_url !== undefined) state.result_url = o.result_url as string;
   if (o.result !== undefined) state.result = o.result as string;
   if (o.last_push !== undefined) state.last_push = o.last_push as string;
+  if (o.head !== undefined) state.head = o.head as string;
   if (o.answer_url !== undefined) state.answer_url = o.answer_url as string;
   return state;
 }

@@ -35,7 +35,7 @@ steps:
 | `steps.<step>.results.<result>` | Yes, at least one | A way the step can end. You choose its name, and the role ends the step by commenting `/<result>`. |
 | `steps.<step>.results.<result>.next` | Yes | The next step, or `closed_completed` or `closed_not_planned` to end the workflow and close the issue |
 | `steps.<step>.results.<result>.description` | Yes | When to use the result; shown to whoever plays the step |
-| `steps.<step>.results.<result>.max_rounds` | In loops with no person step | How many times the loop may repeat before the issue pauses for a person |
+| `steps.<step>.results.<result>.max_rounds` | In loops with no person step | How many times the loop may repeat before the issue pauses for a person. A result with `max_rounds: n` can send the work back `n` times; the next time, the issue pauses for a person. |
 
 **Rules**
 

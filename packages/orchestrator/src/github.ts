@@ -7,7 +7,15 @@ const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** A comment as read from GitHub. Same shape as `IssueComment`; `isApp` is `user.type === "Bot"`. */
 export type GitHubComment = IssueComment;
 
+/** What a pass needs to know about the issue itself. */
+export interface GitHubIssue {
+  state: "open" | "closed";
+  /** Names of the labels. */
+  labels: string[];
+}
+
 export interface GitHubClient {
+  getIssue(issue: number): Promise<GitHubIssue>;
   /** All comments of the issue, oldest first. */
   listComments(issue: number): Promise<GitHubComment[]>;
   postComment(issue: number, body: string): Promise<{ id: number; url: string }>;
@@ -29,6 +37,11 @@ interface RawComment {
   html_url: string;
   user: { login: string; type: string } | null;
   body?: string | null;
+}
+
+interface RawIssue {
+  state: string;
+  labels?: Array<string | { name?: string | null }>;
 }
 
 export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
@@ -72,6 +85,14 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
   }
 
   return {
+    async getIssue(issue) {
+      assertId("issue", issue);
+      const raw = (await (await request("GET", `${API}${repo}/issues/${issue}`)).json()) as RawIssue;
+      const labels = (raw.labels ?? [])
+        .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
+        .filter((l) => l !== "");
+      return { state: raw.state === "closed" ? "closed" : "open", labels };
+    },
     async listComments(issue) {
       assertId("issue", issue);
       const out: GitHubComment[] = [];

@@ -21,6 +21,7 @@ describe("loadConfig", () => {
       HOURLY_TOKEN_BUDGET: "4",
       MAX_TOKENS_CAP: "5",
       UPSTREAM_TIMEOUT_MS: "6",
+      UPSTREAM_IDLE_TIMEOUT_MS: "8",
       MAX_BODY_BYTES: "7",
       LOG_BODIES: "true",
       UPSTREAM_URL: "https://gw/api/",
@@ -30,9 +31,17 @@ describe("loadConfig", () => {
     expect(c.modelMap.get("a")).toBe("x/a");
     expect(c).toMatchObject({
       upstreamAuth: "bearer", port: 9, maxRequestsPerJob: 3, hourlyTokenBudget: 4, maxTokensCap: 5,
-      upstreamTimeoutMs: 6, maxBodyBytes: 7, logBodies: true, upstreamUrl: "https://gw/api", upstreamApiKey: "k",
+      upstreamTimeoutMs: 6, upstreamIdleTimeoutMs: 8, maxBodyBytes: 7, logBodies: true, upstreamUrl: "https://gw/api", upstreamApiKey: "k",
     });
   });
+
+  test.each(["UPSTREAM_TIMEOUT_MS", "UPSTREAM_IDLE_TIMEOUT_MS", "MAX_TOKENS_CAP", "MAX_BODY_BYTES", "MAX_REQUESTS_PER_JOB", "HOURLY_TOKEN_BUDGET"])(
+    "%s must be a whole number of 1 or more",
+    (name) => {
+      for (const bad of ["0", "-1", "1.5", "x"]) expect(() => loadConfig({ ALLOWED_MODELS: "a", [name]: bad })).toThrow(new RegExp(name));
+      expect(() => loadConfig({ ALLOWED_MODELS: "a", [name]: "1" })).not.toThrow();
+    },
+  );
 
   test("rejects malformed numbers and MODEL_MAP", () => {
     expect(() => loadConfig({ ALLOWED_MODELS: "a", PORT: "x" })).toThrow(/PORT/);

@@ -178,6 +178,11 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(new Error("upstream timeout")), config.upstreamTimeoutMs);
+      let idleTimer: NodeJS.Timeout | undefined;
+      const armIdle = (): void => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => controller.abort(new Error("upstream idle timeout")), config.upstreamIdleTimeoutMs);
+      };
       res.on("close", () => {
         if (!res.writableFinished) controller.abort(new Error("client disconnected"));
       });
@@ -194,6 +199,7 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
         });
       } catch (err) {
         clearTimeout(timer);
+        clearTimeout(idleTimer);
         if (res.destroyed) {
           finish(0, { error: "client disconnected" });
           return;
@@ -201,6 +207,9 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
         throw new HttpError(502, "api_error", `upstream request failed: ${(err as Error).message}`);
       }
 
+      // Headers have arrived: the header timeout is done, the idle timeout takes over.
+      clearTimeout(timer);
+      armIdle();
       const contentType = upstream.headers.get("content-type");
       const sse = (contentType ?? "").includes("text/event-stream");
       const tracker = countTokens ? undefined : new UsageTracker(sse);
@@ -211,9 +220,10 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
       try {
         if (upstream.body) {
           for await (const chunk of upstream.body) {
+            armIdle();
             tracker?.push(chunk);
             if (config.logBodies) bodyChunks.push(decoder.decode(chunk, { stream: true }));
-            if (!res.write(chunk)) {
+            if (!res.write(chunk) && !res.destroyed) {
               await new Promise<void>((resolve) => {
                 res.once("drain", resolve);
                 res.once("close", resolve);
@@ -228,6 +238,7 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
         res.destroy();
       } finally {
         clearTimeout(timer);
+        clearTimeout(idleTimer);
         if (res.destroyed && !res.writableFinished) controller.abort();
       }
 
@@ -239,6 +250,7 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
       }
       const extra: Json = {};
       if (error) extra.error = error;
+      if (tracker?.streamError) extra.streamError = tracker.streamError;
       if (config.logBodies) {
         extra.requestBody = requestText;
         extra.responseBody = bodyChunks.join("");

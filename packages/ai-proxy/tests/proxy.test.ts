@@ -132,7 +132,8 @@ describe("limits", () => {
   });
 
   test("model check comes before the job limit", async () => {
-    const { base } = await start({ MAX_REQUESTS_PER_JOB: "0" });
+    const { base } = await start({ MAX_REQUESTS_PER_JOB: "1" });
+    expect((await post(base, "/v1/messages", msg())).status).toBe(200);
     expect((await post(base, "/v1/messages", msg({ model: "gpt-x" }))).status).toBe(403);
     expect((await post(base, "/v1/messages", msg())).status).toBe(429);
   });
@@ -262,6 +263,106 @@ describe("forwarding", () => {
     await r.body!.getReader().read();
     ac.abort();
     await expect.poll(() => upstreamSignal?.aborted, { timeout: 2000 }).toBe(true);
+  });
+});
+
+describe("timeouts, disconnects and stream errors", () => {
+  const enc = new TextEncoder();
+  const streamResponse = (start: (ctl: ReadableStreamDefaultController<Uint8Array>) => void, signal?: AbortSignal) =>
+    new Response(
+      new ReadableStream({
+        start(ctl) {
+          signal?.addEventListener("abort", () => ctl.error(signal.reason));
+          start(ctl);
+        },
+      }),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  const ev = (e: unknown) => enc.encode(`data: ${JSON.stringify(e)}\n\n`);
+
+  test("header timeout does not cut a stream that outlasts it", async () => {
+    const { base, logs } = await start({ UPSTREAM_TIMEOUT_MS: "50", UPSTREAM_IDLE_TIMEOUT_MS: "1000" }, (c) =>
+      streamResponse((ctl) => {
+        ctl.enqueue(ev({ type: "message_start", message: { usage: { input_tokens: 3 } } }));
+        let n = 0;
+        const t = setInterval(() => {
+          ctl.enqueue(ev({ type: "message_delta", usage: { output_tokens: ++n } }));
+          if (n === 6) {
+            clearInterval(t);
+            ctl.close();
+          }
+        }, 20);
+      }, c.signal),
+    );
+    const r = await post(base, "/v1/messages", msg({ stream: true }));
+    expect(r.status).toBe(200);
+    await r.text();
+    await expect.poll(() => logs.length).toBe(1);
+    expect(JSON.parse(logs[0]!)).toMatchObject({ status: 200, outputTokens: 6, inputTokens: 3 });
+    expect(JSON.parse(logs[0]!).error).toBeUndefined();
+  });
+
+  test("idle timeout aborts a stream that goes quiet, and the request is logged", async () => {
+    const { base, logs } = await start({ UPSTREAM_IDLE_TIMEOUT_MS: "60" }, (c) =>
+      streamResponse((ctl) => ctl.enqueue(ev({ type: "message_start", message: { usage: { input_tokens: 4 } } })), c.signal),
+    );
+    const r = await post(base, "/v1/messages", msg({ stream: true }));
+    await r.text().catch(() => undefined);
+    await expect.poll(() => logs.length).toBe(1);
+    expect(JSON.parse(logs[0]!)).toMatchObject({ inputTokens: 4, error: expect.stringContaining("idle") });
+  });
+
+  test("a client that disconnects mid-stream is still logged and counted, even if upstream ignores the abort", async () => {
+    const { base, logs } = await start({}, () =>
+      streamResponse((ctl) => {
+        ctl.enqueue(ev({ type: "message_start", message: { usage: { input_tokens: 5 } } }));
+        const big = enc.encode("data: {}\n\n");
+        let n = 0;
+        const t = setInterval(() => {
+          try {
+            ctl.enqueue(big);
+          } catch {
+            clearInterval(t);
+          }
+          if (++n > 40) {
+            clearInterval(t);
+            try {
+              ctl.close();
+            } catch {}
+          }
+        }, 50);
+      }),
+    );
+    const ac = new AbortController();
+    const r = await fetch(base + "/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": JOB },
+      body: JSON.stringify(msg({ stream: true })),
+      signal: ac.signal,
+    });
+    await r.body!.getReader().read();
+    ac.abort();
+    await expect.poll(() => logs.length, { timeout: 3000 }).toBe(1);
+    expect(JSON.parse(logs[0]!).inputTokens).toBe(5);
+  });
+
+  test("an SSE error event is logged as streamError", async () => {
+    const { base, logs } = await start({}, () =>
+      sse([
+        { type: "message_start", message: { usage: { input_tokens: 2 } } },
+        { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+      ]),
+    );
+    await (await post(base, "/v1/messages", msg({ stream: true }))).text();
+    await expect.poll(() => logs.length).toBe(1);
+    expect(JSON.parse(logs[0]!)).toMatchObject({ status: 200, outputTokens: 0, streamError: "overloaded_error: Overloaded" });
+  });
+
+  test("no streamError on a normal stream", async () => {
+    const { base, logs } = await start({}, () => sse([{ type: "message_delta", usage: { output_tokens: 1 } }]));
+    await (await post(base, "/v1/messages", msg({ stream: true }))).text();
+    await expect.poll(() => logs.length).toBe(1);
+    expect(JSON.parse(logs[0]!).streamError).toBeUndefined();
   });
 });
 

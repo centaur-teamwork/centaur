@@ -19,13 +19,17 @@ Agents never hold a model key. Their requests come here. The proxy holds the key
 | `UPSTREAM_URL` | `https://api.anthropic.com` | Base URL; `/v1/messages` is appended. |
 | `UPSTREAM_API_KEY` | empty | The model key. |
 | `UPSTREAM_AUTH` | `x-api-key` | `x-api-key` or `bearer`. Startup fails on anything else. |
-| `UPSTREAM_TIMEOUT_MS` | `600000` | Timeout for the whole upstream request. Failure gives 502. |
+| `UPSTREAM_TIMEOUT_MS` | `600000` | Wait for the upstream's response headers. Failure gives 502. Does not limit the stream. |
+| `UPSTREAM_IDLE_TIMEOUT_MS` | `120000` | A response stream is aborted when no chunk arrives for this long. A steady stream is never cut. |
 | `MAX_REQUESTS_PER_JOB` | `500` | Requests one job may make. |
 | `HOURLY_TOKEN_BUDGET` | `5000000` | Input plus output tokens per hour, all jobs. |
 | `MAX_TOKENS_CAP` | `32000` | Upper bound for `max_tokens`; used when it is missing or 0. |
 | `MAX_BODY_BYTES` | `10485760` | Larger bodies get 413. |
 | `PORT` | `8080` | Listen port. |
 | `LOG_BODIES` | `false` | `true` logs request and response bodies. |
+
+
+The two timeouts, `MAX_REQUESTS_PER_JOB`, `HOURLY_TOKEN_BUDGET`, `MAX_TOKENS_CAP` and `MAX_BODY_BYTES` must be whole numbers of 1 or more; otherwise startup fails.
 
 With `UPSTREAM_AUTH=bearer` and an upstream model not starting with `anthropic/`, the Anthropic-only fields `tools[].defer_loading`, `tools[].cache_control` and `thinking.block_binding` are removed before forwarding.
 

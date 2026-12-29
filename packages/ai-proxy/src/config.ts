@@ -6,6 +6,7 @@ export interface Config {
   upstreamApiKey: string;
   upstreamAuth: UpstreamAuth;
   upstreamTimeoutMs: number;
+  upstreamIdleTimeoutMs: number;
   allowedModels: ReadonlySet<string>;
   modelMap: ReadonlyMap<string, string>;
   maxRequestsPerJob: number;
@@ -17,11 +18,13 @@ export interface Config {
 
 type Env = Record<string, string | undefined>;
 
-function int(env: Env, name: string, def: number): number {
+function int(env: Env, name: string, def: number, min = 1): number {
   const raw = env[name]?.trim();
   if (!raw) return def;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a non-negative integer, got "${raw}"`);
+  if (!Number.isInteger(n) || n < min) {
+    throw new Error(`${name} must be a whole number of ${min} or more, got "${raw}"`);
+  }
   return n;
 }
 
@@ -52,11 +55,12 @@ export function loadConfig(env: Env): Config {
   }
 
   return {
-    port: int(env, "PORT", 8080),
+    port: int(env, "PORT", 8080, 0),
     upstreamUrl: (env.UPSTREAM_URL?.trim() || "https://api.anthropic.com").replace(/\/+$/, ""),
     upstreamApiKey: env.UPSTREAM_API_KEY ?? "",
     upstreamAuth: auth,
     upstreamTimeoutMs: int(env, "UPSTREAM_TIMEOUT_MS", 600_000),
+    upstreamIdleTimeoutMs: int(env, "UPSTREAM_IDLE_TIMEOUT_MS", 120_000),
     allowedModels,
     modelMap,
     maxRequestsPerJob: int(env, "MAX_REQUESTS_PER_JOB", 500),

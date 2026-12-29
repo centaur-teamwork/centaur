@@ -18,6 +18,8 @@ export class UsageTracker {
   private buffer = "";
   private readonly decoder = new TextDecoder();
   private readonly body: string[] = [];
+  /** Type and message of the last `error` event in an SSE stream. */
+  streamError: string | undefined;
 
   constructor(private readonly sse: boolean) {}
 
@@ -71,6 +73,12 @@ export class UsageTracker {
 
   private event(obj: unknown): void {
     if (typeof obj !== "object" || obj === null) return;
+    if (this.sse && (obj as { type?: unknown }).type === "error") {
+      const e = (obj as { error?: { type?: unknown; message?: unknown } }).error;
+      const type = typeof e?.type === "string" ? e.type : "unknown";
+      const message = typeof e?.message === "string" ? e.message : "";
+      this.streamError = message ? `${type}: ${message}` : type;
+    }
     const o = obj as { usage?: unknown; message?: { usage?: unknown } };
     for (const u of [o.message?.usage, o.usage]) {
       if (typeof u !== "object" || u === null) continue;

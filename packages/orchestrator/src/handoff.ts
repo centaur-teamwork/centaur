@@ -1,0 +1,93 @@
+import type { Role } from "./role.js";
+import type { Workflow } from "./workflow.js";
+import { show } from "./show.js";
+
+/** Where an issue stands: the step that starts and how it got there. */
+export interface HandoffState {
+  step: string;
+  /** 1 the first time the step runs on the issue. */
+  round: number;
+  /** URL of the result that led to this step; none for the first step. */
+  result_url?: string;
+  /** Name of that result, without the slash. Given with `result_url`. */
+  result?: string;
+  /** The agent step that last pushed to the pull request; none before any push. */
+  last_push?: string;
+}
+
+export interface HandoffInput {
+  state: HandoffState;
+  workflow: Workflow;
+  /** The role that plays `state.step`. */
+  role: Role;
+  /** GitHub usernames playing a person's role. Ignored for an agent's role. */
+  people?: readonly string[];
+}
+
+const STATE_LINE = /^<!-- centaur-state: (.*) -->$/;
+
+/** Builds the handoff's text. Callers sign it with `signHandoff`. */
+export function writeHandoff(input: HandoffInput): string {
+  const { state, workflow, role } = input;
+  const step = workflow.steps[state.step];
+  if (!step) throw new Error(`Unknown step ${show(state.step)}.`);
+  if (!Number.isInteger(state.round) || state.round < 1) {
+    throw new Error(`The round must be a whole number of 1 or more, not ${show(state.round)}.`);
+  }
+  if (state.result_url !== undefined && !state.result) {
+    throw new Error("A result URL needs the result's name.");
+  }
+  const out: string[] = [`🧭 Centaur · ${state.step}`, ""];
+  if (state.result_url !== undefined) out.push(`Accepted: [/${state.result}](${state.result_url})`, "");
+  let start = `Step \`${state.step}\` starts (round ${state.round}): ${role.icon} ${role.title}`;
+  if (role.kind === "human") {
+    const people = input.people ?? [];
+    if (people.length > 0) start += ` ${people.map((p) => `@${p}`).join(" ")}`;
+  }
+  out.push(start, "");
+  if (role.kind === "human") {
+    for (const [name, result] of Object.entries(step.results)) {
+      out.push(`- \`/${name}\`: ${result.description}`);
+    }
+    if (Object.keys(step.results).length > 0) out.push("");
+  }
+  out.push(`<!-- centaur-state: ${JSON.stringify(stateJson(state))} -->`);
+  return out.join("\n");
+}
+
+function stateJson(state: HandoffState): Record<string, unknown> {
+  const json: Record<string, unknown> = { step: state.step, round: state.round };
+  if (state.result_url !== undefined) json.result_url = state.result_url;
+  if (state.result !== undefined) json.result = state.result;
+  if (state.last_push !== undefined) json.last_push = state.last_push;
+  return json;
+}
+
+/** The state from a handoff's state line, or `undefined` if there is none or it isn't valid. */
+export function readHandoffState(text: string, workflow: Workflow): HandoffState | undefined {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let raw: string | undefined;
+  for (const line of lines) {
+    const m = STATE_LINE.exec(line);
+    if (m) raw = m[1];
+  }
+  if (raw === undefined) return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return undefined;
+  const o = json as Record<string, unknown>;
+  if (typeof o.step !== "string" || !Object.hasOwn(workflow.steps, o.step)) return undefined;
+  if (typeof o.round !== "number" || !Number.isInteger(o.round) || o.round < 1) return undefined;
+  for (const key of ["result_url", "result", "last_push"]) {
+    if (o[key] !== undefined && typeof o[key] !== "string") return undefined;
+  }
+  const state: HandoffState = { step: o.step, round: o.round };
+  if (o.result_url !== undefined) state.result_url = o.result_url as string;
+  if (o.result !== undefined) state.result = o.result as string;
+  if (o.last_push !== undefined) state.last_push = o.last_push as string;
+  return state;
+}

@@ -78,7 +78,7 @@ describe("assessIssue", () => {
     expect(r).toMatchObject({
       accepted: { name: "requirements_approved", url: "u13", commentId: 13 },
       actions: [
-        { kind: "reply", commentId: 11, reason: "@mallory doesn't play product owner" },
+        { kind: "reply", commentId: 11, reason: "you don't play product owner" },
         { kind: "mark", commentId: 12, pause: true },
       ],
     });

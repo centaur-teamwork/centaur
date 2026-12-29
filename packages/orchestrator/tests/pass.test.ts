@@ -110,7 +110,7 @@ describe("runPass", () => {
     const r = await runPass(c, ctx, issue);
     expect(r).toMatchObject({ outcome: "nothing", replied: [11], marked: [] });
     expect(c.comments).toHaveLength(3);
-    expect(c.comments[2]!.body).toMatch(/^@mallory .*\n\n<!-- centaur-reply: 11 -->$/);
+    expect(c.comments[2]!.body).toMatch(/^@mallory you don't play product owner\n\n<!-- centaur-reply: 11 -->$/);
     expect(await runPass(c, ctx, issue)).toMatchObject({ replied: [] });
     expect(c.comments).toHaveLength(3);
   });

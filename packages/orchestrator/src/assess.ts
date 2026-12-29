@@ -128,7 +128,7 @@ export function assessIssue(comments: readonly IssueComment[], ctx: AssessContex
     if (c.isApp) {
       mark(c, `an agent can't play ${roleLower}, a role for a person`, true);
     } else if (!people.includes(c.author.toLowerCase())) {
-      reply(c, `@${c.author} doesn't play ${roleLower}`);
+      reply(c, `you don't play ${roleLower}`);
     } else if (read.kind === "invalid") {
       reply(c, read.problems.join(" "));
     } else if (accepted === undefined) {

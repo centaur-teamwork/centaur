@@ -21,7 +21,7 @@ export type { Transition, TransitionInput } from "./transition.js";
 export { assessIssue, NOT_ACCEPTED_PREFIX } from "./assess.js";
 export type { IssueComment, AssessContext, AssessAction, Assessment } from "./assess.js";
 export { createGitHubClient } from "./github.js";
-export type { GitHubClient, GitHubIssue, GitHubComment, GitHubClientOptions } from "./github.js";
+export type { GitHubClient, Permission, GitHubIssue, GitHubComment, GitHubClientOptions } from "./github.js";
 export { runPass, PAUSED_LABEL, BUILT_IN_RESULTS } from "./pass.js";
 export type { PassContext, PassReport } from "./pass.js";
 export { loadConfigDir, ConfigDirError } from "./config-dir.js";

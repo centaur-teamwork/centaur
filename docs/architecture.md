@@ -34,6 +34,14 @@ which records the step, its round, the result that led to it and the agent step 
 request, and then the signature line. Centaur trusts only its latest correctly signed handoff. The code is in
 `packages/orchestrator/src/handoff.ts` and `handoff-signature.ts`.
 
+**Answering `need_input`.** When an agent's accepted result is `need_input`, the pass adds `centaur:need-input`
+to the issue and posts nothing. The first comment after that result that comes from a person (not a bot), isn't a
+result comment for the step, and whose author has write, maintain or admin permission on the repository is the
+answer. Then the pass posts a new signed handoff for the same step and round, whose state records the result
+`need_input` with the agent's result URL and keeps `last_push`, and whose text links the answer on the line after
+the accepted line (`Answer: <url>`, `answer_url` in the state). After that it removes the label. A label left on the
+issue when the accepted result isn't `need_input` is removed. The code is in `pass.ts`.
+
 ## Results that don't count
 
 On each pass the orchestrator reads the issue's comments and decides where it stands, without calling GitHub

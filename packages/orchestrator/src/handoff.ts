@@ -13,6 +13,8 @@ export interface HandoffState {
   result?: string;
   /** The agent step that last pushed to the pull request; none before any push. */
   last_push?: string;
+  /** URL of the answer that restarted the step after `need_input`. Given only in the restarting handoff. */
+  answer_url?: string;
 }
 
 export interface HandoffInput {
@@ -44,6 +46,10 @@ export function writeHandoff(input: HandoffInput): string {
     const people = input.people ?? [];
     if (people.length > 0) start += ` ${people.map((p) => `@${p}`).join(" ")}`;
   }
+  if (state.answer_url !== undefined) {
+    if (state.result_url === undefined) throw new Error("An answer URL needs the result URL.");
+    out.splice(out.length - 1, 0, `Answer: ${state.answer_url}`);
+  }
   out.push(start, "");
   if (role.kind === "human") {
     for (const [name, result] of Object.entries(step.results)) {
@@ -60,6 +66,7 @@ function stateJson(state: HandoffState): Record<string, unknown> {
   if (state.result_url !== undefined) json.result_url = state.result_url;
   if (state.result !== undefined) json.result = state.result;
   if (state.last_push !== undefined) json.last_push = state.last_push;
+  if (state.answer_url !== undefined) json.answer_url = state.answer_url;
   return json;
 }
 
@@ -82,12 +89,13 @@ export function readHandoffState(text: string, workflow: Workflow): HandoffState
   const o = json as Record<string, unknown>;
   if (typeof o.step !== "string" || !Object.hasOwn(workflow.steps, o.step)) return undefined;
   if (typeof o.round !== "number" || !Number.isInteger(o.round) || o.round < 1) return undefined;
-  for (const key of ["result_url", "result", "last_push"]) {
+  for (const key of ["result_url", "result", "last_push", "answer_url"]) {
     if (o[key] !== undefined && typeof o[key] !== "string") return undefined;
   }
   const state: HandoffState = { step: o.step, round: o.round };
   if (o.result_url !== undefined) state.result_url = o.result_url as string;
   if (o.result !== undefined) state.result = o.result as string;
   if (o.last_push !== undefined) state.last_push = o.last_push as string;
+  if (o.answer_url !== undefined) state.answer_url = o.answer_url as string;
   return state;
 }

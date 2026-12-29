@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   jobCode, parseRole, parseWorkflow, readHandoffState, readSignedHandoff, runPass, signHandoff, writeHandoff,
 } from "../src/index.js";
-import type { GitHubClient, GitHubComment, HandoffState, PassContext } from "../src/index.js";
+import type { Permission, GitHubClient, GitHubComment, HandoffState, PassContext } from "../src/index.js";
 
 const T = new URL("../../../templates/", import.meta.url);
 const workflow = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8"));
@@ -20,7 +20,7 @@ const BOT = "centaur-teamwork-agent[bot]";
 const people = { "product-owner": ["alice"], maintainer: ["maya"] };
 const ctx: PassContext = { key, repository: repo, workflow, roles, people, botLogin: BOT };
 
-function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", labels: string[] = []) {
+function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", labels: string[] = [], perms: Record<string, string> = {}) {
   const comments = [...initial];
   const f = {
     state, labels: [...labels], closed: undefined as string | undefined, comments,
@@ -34,6 +34,8 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
     },
     async editComment(id: number, body: string) { comments.find((c) => c.id === id)!.body = body; },
     async addLabel(_i: number, l: string) { f.labels.push(l); },
+    async removeLabel(_i: number, l: string) { f.labels = f.labels.filter((x) => x !== l); },
+    async getPermission(login: string) { return (perms[login] ?? "none") as Permission; },
     async closeIssue(_i: number, r: string) { f.closed = r; f.state = "closed"; },
   };
   return f satisfies GitHubClient & object;
@@ -137,10 +139,68 @@ describe("runPass", () => {
     expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_handoff" });
   });
 
-  test("/need_input from the App is reported and nothing is posted", async () => {
-    const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/need_input", code(10))]);
-    expect(await runPass(c, ctx, issue)).toEqual({ outcome: "built_in", result: "need_input", commentId: 11, marked: [], replied: [] });
-    expect(c.comments).toHaveLength(2);
-    expect(c.labels).toEqual([]);
+  describe("need_input", () => {
+    const base = () => [handoff(10, { step: "build", round: 2, last_push: "build" }), agent(11, "Developer", "build", "/need_input", code(10))];
+    const perms = { maya: "write", ann: "read", boss: "admin", mo: "maintain" };
+
+    test("asking adds the label and posts nothing; waiting does nothing more", async () => {
+      const c = fake(base(), "open", [], perms);
+      expect(await runPass(c, ctx, issue)).toEqual({ outcome: "need_input_asked", marked: [], replied: [] });
+      expect(c.labels).toEqual(["centaur:need-input"]);
+      expect(await runPass(c, ctx, issue)).toEqual({ outcome: "need_input_waiting", marked: [], replied: [] });
+      expect(c.labels).toEqual(["centaur:need-input"]);
+      expect(c.comments).toHaveLength(2);
+    });
+
+    test("answer from a writer: same step and round, Answer line, label removed; then nothing", async () => {
+      const c = fake([...base(), human(12, "maya", "Use option 2.")], "open", ["centaur:need-input"], perms);
+      expect(await runPass(c, ctx, issue)).toEqual({ outcome: "need_input_answered", commentId: 1000, marked: [], replied: [] });
+      expect(c.labels).toEqual([]);
+      const text = readSignedHandoff(key, repo, issue, c.comments.at(-1)!.body)!;
+      expect(text).toContain("Accepted: [/need_input](u11)\nAnswer: u12\n");
+      expect(readHandoffState(text, workflow)).toEqual({
+        step: "build", round: 2, result: "need_input", result_url: "u11", answer_url: "u12", last_push: "build",
+      });
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+      expect(c.comments).toHaveLength(4);
+    });
+
+    test("maintain and admin count; the first qualifying comment wins", async () => {
+      for (const who of ["mo", "boss"]) {
+        const c = fake([...base(), human(12, who, "ok"), human(13, "maya", "later")], "open", [], perms);
+        await runPass(c, ctx, issue);
+        const state = readHandoffState(readSignedHandoff(key, repo, issue, c.comments.at(-1)!.body)!, workflow)!;
+        expect(state.answer_url).toBe("u12");
+      }
+    });
+
+    test("read-only people, bots, result comments and strangers don't answer", async () => {
+      const comments = [
+        ...base(),
+        human(12, "ann", "my answer"),
+        human(13, "stranger", "hi"),
+        { ...human(14, "other[bot]", "bot answer"), isApp: true },
+        human(15, "maya", "/pr_ready"),
+        { id: 16, url: "u16", author: "", isApp: false, body: "ghost" },
+      ];
+      const c = fake(comments, "open", ["centaur:need-input"], perms);
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "need_input_waiting" });
+      expect(c.comments).toHaveLength(8); // the reply to the person's /pr_ready
+      expect(c.labels).toEqual(["centaur:need-input"]);
+    });
+
+    test("a comment before the result doesn't answer", async () => {
+      const c = fake([base()[0]!, human(9, "maya", "early"), base()[1]!], "open", [], perms);
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "need_input_asked" });
+    });
+
+    test("leftover label without a need_input result is removed", async () => {
+      const a = fake([handoff(10, { step: "build", round: 1 })], "open", ["centaur:need-input"], perms);
+      expect(await runPass(a, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+      expect(a.labels).toEqual([]);
+      const b = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))], "open", ["centaur:need-input"]);
+      expect(await runPass(b, ctx, issue)).toMatchObject({ outcome: "handoff" });
+      expect(b.labels).toEqual([]);
+    });
   });
 });

@@ -63,6 +63,15 @@ describe("readHandoffState", () => {
     expect(readHandoffState(firstText(), workflow)).toEqual(first);
   });
 
+  test("answer_url: Answer line after Accepted, state round trip", () => {
+    const state: HandoffState = { ...build, result: "need_input", result_url: URL1, answer_url: "https://x/answer" };
+    const text = writeHandoff({ state, workflow, role: role("developer") });
+    expect(text).toContain(`Accepted: [/need_input](${URL1})\nAnswer: https://x/answer\n`);
+    expect(readHandoffState(text, workflow)).toEqual(state);
+    expect(() => writeHandoff({ state: { step: "build", round: 1, answer_url: "u" }, workflow, role: role("developer") })).toThrow();
+    expect(readHandoffState(`<!-- centaur-state: {"step":"build","round":1,"answer_url":3} -->`, workflow)).toBeUndefined();
+  });
+
   const line = (j: string) => `🧭 Centaur · build\n\n<!-- centaur-state: ${j} -->`;
   test.each([
     ["no state line", "🧭 Centaur · build\n\nhi"],

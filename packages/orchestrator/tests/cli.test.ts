@@ -100,7 +100,6 @@ describe("cli", () => {
     const body = signHandoff(key, repo, issue, writeHandoff({ state, workflow: cfg.workflow, role, people: [] }));
     const comments = handoffComments();
     comments[0] = { ...comments[0]!, body };
-    comments[1] = { ...comments[1]!, body: comments[1]!.body.replace(/centaur-job: \w+/, `centaur-job: ${jobCode(key, repo, issue, 10)}`) };
     const failed = fake(comments);
     failed.findPullRequest = async () => pr;
     failed.getChecks = async () => "failed" as const;

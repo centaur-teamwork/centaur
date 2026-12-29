@@ -50,7 +50,7 @@ issue when the accepted result isn't `need_input` is removed. The code is in `pa
 **Waiting for checks.** When an agent step ends with an accepted result that leads to a next step or to closing, and
 the issue's pull request is open, the pass reads the checks on its head before it moves on. While they are pending it
 posts nothing (`checks_pending`); past `checks.max_wait` after the result comment it pauses the issue once
-(`checks_timeout`). No checks, or passed checks, change nothing. Failed checks send the work back: the pass posts a
+(`checks_timeout`). Within 5 minutes of the result comment (a fixed grace period, as CI may not have registered its runs on a new head yet) "no checks" counts as pending; after that, no checks or passed checks change nothing. Failed checks send the work back: the pass posts a
 handoff for the step in `last_push`, with the result `checks_failed`, the same round, a `Checks failed on #<pr> at
 commit <sha>.` line after the accepted line, and `checks_failures` in the state counting the failures in a row (any
 other handoff leaves it out). Beyond `checks.max_rounds` failures in a row, or with no `last_push`, the pass pauses the

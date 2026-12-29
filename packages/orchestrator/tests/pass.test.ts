@@ -60,7 +60,6 @@ const agent = (id: number, title: string, step: string, result: string, code: st
   body: `🤖 ${title} · ${step}\n\n${result}\n\nDone.\n\n<!-- centaur-job: ${code} -->`,
 });
 const human = (id: number, author: string, body: string): GitHubComment => ({ id, url: `u${id}`, author, isApp: false, createdAt: T0, body });
-const human_ = human;
 const code = (id: number) => jobCode(key, repo, issue, id);
 
 describe("runPass", () => {
@@ -240,12 +239,20 @@ describe("runPass", () => {
       expect(c.comments).toHaveLength(3);
     });
 
-    test("passed or none: the next handoff is posted as before", async () => {
+    test("none within the 5-minute grace period waits like pending", async () => {
+      const c = fake(buildDone());
+      c.pr = pr();
+      c.checks = "none";
+      expect(await runPass(c, at("2026-01-01T00:05:00Z"), issue)).toMatchObject({ outcome: "checks_pending" });
+      expect(c.comments).toHaveLength(2);
+    });
+
+    test("passed or none after the grace period: the next handoff is posted as before", async () => {
       for (const result of ["passed", "none"] as const) {
         const c = fake(buildDone());
         c.pr = pr();
         c.checks = result;
-        expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+        expect(await runPass(c, at("2026-01-01T00:05:01Z"), issue)).toMatchObject({ outcome: "handoff" });
         expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "agent_review", head: B });
         expect(stateOf(c.comments.at(-1)!.body).checks_failures).toBeUndefined();
       }
@@ -349,11 +356,11 @@ describe("runPass", () => {
       expect(await runPass(none, ctx, issue)).toMatchObject({ outcome: "handoff" });
       expect(none.checkReads).toBe(0);
 
-      const human = fake([handoff(10, { step: "maintainer_review", round: 1, last_push: "build", head: A }), { ...human_(11, "maya", "/pr_merged") }]);
-      human.pr = pr(B);
-      human.checks = "failed";
-      expect(await runPass(human, ctx, issue)).toMatchObject({ outcome: "closed" });
-      expect(human.checkReads).toBe(0);
+      const person = fake([handoff(10, { step: "maintainer_review", round: 1, last_push: "build", head: A }), human(11, "maya", "/pr_merged")]);
+      person.pr = pr(B);
+      person.checks = "failed";
+      expect(await runPass(person, ctx, issue)).toMatchObject({ outcome: "closed" });
+      expect(person.checkReads).toBe(0);
     });
   });
 

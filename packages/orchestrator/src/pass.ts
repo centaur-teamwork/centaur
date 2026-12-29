@@ -64,6 +64,8 @@ export type PassReport = PassBase & Outcome;
 const WRITE_PERMISSIONS: readonly string[] = ["write", "maintain", "admin"];
 
 const brokenLine = "<!-- centaur-broken-chain -->";
+/** How long after a result "no checks" is read as "not registered yet" rather than "no CI". */
+const CHECKS_GRACE_MS = 5 * 60 * 1000;
 const checksStopLine = (id: number) => `<!-- centaur-checks-stop: ${id} -->`;
 const replyLine = (id: number) => `<!-- centaur-reply: ${id} -->`;
 
@@ -219,10 +221,12 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   let failedChecks: { pr: number; head: string } | undefined;
   if (pr !== undefined && pr.state === "open") {
     const result = await client.getChecks(pr.head);
-    if (result === "pending") {
-      const created = comments.find((c) => c.id === accepted.commentId)!.createdAt;
-      const now = (context.now ?? (() => new Date()))().getTime();
-      if (now - new Date(created).getTime() <= durationMs(context.checks.maxWait)) return done({ outcome: "checks_pending" });
+    const created = comments.find((c) => c.id === accepted.commentId)!.createdAt;
+    const now = (context.now ?? (() => new Date()))().getTime();
+    const age = now - new Date(created).getTime();
+    // Right after a push CI may not have registered its runs yet: "none" counts as pending during the grace period.
+    if (result === "pending" || (result === "none" && age <= CHECKS_GRACE_MS)) {
+      if (age <= durationMs(context.checks.maxWait)) return done({ outcome: "checks_pending" });
       await stop(`The checks didn't finish within \`checks.max_wait\` (${context.checks.maxWait}) after \`/${accepted.name}\`. The issue is paused; a person decides what happens next.`);
       return done({ outcome: "checks_timeout" });
     }

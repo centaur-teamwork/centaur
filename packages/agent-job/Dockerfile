@@ -32,17 +32,18 @@ RUN set -eu; \
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/agent-job/package.json packages/agent-job/
-COPY packages/agent-job/tsconfig.json packages/agent-job/tsconfig.build.json packages/agent-job/
 # The other workspaces' manifests are needed so the lock file matches; only agent-job is installed.
 COPY packages/ai-proxy/package.json packages/ai-proxy/
 COPY packages/egress-proxy/package.json packages/egress-proxy/
 COPY packages/orchestrator/package.json packages/orchestrator/
 RUN npm ci --omit=dev -w @centaur/agent-job
+COPY packages/agent-job/tsconfig.json packages/agent-job/tsconfig.build.json packages/agent-job/
 COPY packages/agent-job/src packages/agent-job/src
-# tsc is a dev dependency, so it is run from a throwaway install and the build output is kept.
-RUN npm install --no-save --no-package-lock typescript@7.1.2 @types/node@24.19.5 -w @centaur/agent-job \
+# Build with tsc in a throwaway copy that has the dev dependencies; keep only dist/ in the final image.
+RUN cp -r /app /build && cd /build && npm ci -w @centaur/agent-job \
     && npm run build -w @centaur/agent-job \
-    && npm prune --omit=dev -w @centaur/agent-job
+    && cp -r packages/agent-job/dist /app/packages/agent-job/dist \
+    && rm -rf /build
 
 ENV PATH="/app/node_modules/.bin:${PATH}" \
     HOME=/home/node

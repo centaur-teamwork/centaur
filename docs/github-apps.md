@@ -25,6 +25,8 @@ Give each App these permissions and no others.
 | Contents | Read-only | Read `.centaur/` from the default branch |
 | Metadata | Read-only | Required by GitHub; also used to look up a person's permission |
 
+The orchestrator App can't read branch protection (that needs the Administration permission), so Centaur counts **all** checks and statuses on a commit, not only the required ones.
+
 ### Agent App
 
 | Permission | Access | Reason |

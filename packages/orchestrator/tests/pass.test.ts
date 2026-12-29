@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   jobCode, parseRole, parseWorkflow, readHandoffState, readSignedHandoff, runPass, signHandoff, writeHandoff,
 } from "../src/index.js";
-import type { Permission, GitHubClient, GitHubComment, HandoffState, PassContext } from "../src/index.js";
+import type { PullRequestInfo, Permission, GitHubClient, GitHubComment, HandoffState, PassContext } from "../src/index.js";
 
 const T = new URL("../../../templates/", import.meta.url);
 const workflow = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8"));
@@ -24,8 +24,10 @@ const ctx: PassContext = { key, repository: repo, workflow, roles, people, orche
 function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", labels: string[] = [], perms: Record<string, string> = {}) {
   const comments = [...initial];
   const f = {
+    pr: undefined as PullRequestInfo | undefined,
     state, labels: [...labels], closed: undefined as string | undefined, comments,
     nextId: 1000,
+    branches: [] as string[],
     async getIssue() { return { state: f.state, labels: [...f.labels] }; },
     async listComments() { return comments.map((c) => ({ ...c })); },
     async postComment(_i: number, body: string) {
@@ -38,6 +40,8 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
     async removeLabel(_i: number, l: string) { f.labels = f.labels.filter((x) => x !== l); },
     async getPermission(login: string) { return (perms[login] ?? "none") as Permission; },
     async closeIssue(_i: number, r: string) { f.closed = r; f.state = "closed"; },
+    async findPullRequest(branch: string) { f.branches.push(branch); return f.pr; },
+    async getChecks() { return "none" as const; },
   };
   return f satisfies GitHubClient & object;
 }
@@ -138,6 +142,63 @@ describe("runPass", () => {
   test("no handoff: nothing", async () => {
     const c = fake([human(1, "alice", "hi")]);
     expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_handoff" });
+  });
+
+  describe("head and last_push", () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    const pr = (head: string, headAuthor: string): PullRequestInfo => ({ number: 5, state: "open", head, headAuthor });
+    const stateOf = (c: ReturnType<typeof fake>) => readHandoffState(readSignedHandoff(key, repo, issue, c.comments.at(-1)!.body)!, workflow)!;
+    const built = () => fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+
+    test("an agent push sets last_push and records head", async () => {
+      const c = built();
+      c.pr = pr(A, BOT);
+      await runPass(c, ctx, issue);
+      expect(c.branches).toEqual(["centaur/issue-37"]);
+      expect(stateOf(c)).toMatchObject({ step: "agent_review", last_push: "build", head: A });
+    });
+
+    test("a person's push leaves last_push alone but records head", async () => {
+      const c = fake([handoff(10, { step: "build", round: 1, last_push: "build", head: A }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+      c.pr = pr(B, "maya");
+      await runPass(c, ctx, issue);
+      expect(stateOf(c)).toMatchObject({ last_push: "build", head: B });
+      const d = built();
+      d.pr = pr(B, "");
+      await runPass(d, ctx, issue);
+      expect(stateOf(d).last_push).toBeUndefined();
+      expect(stateOf(d).head).toBe(B);
+    });
+
+    test("same head: last_push kept", async () => {
+      const c = fake([handoff(10, { step: "build", round: 2, last_push: "agent_review", head: A }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+      c.pr = pr(A, BOT);
+      await runPass(c, ctx, issue);
+      expect(stateOf(c)).toMatchObject({ last_push: "agent_review", head: A });
+    });
+
+    test("no pull request: no head, last_push kept", async () => {
+      const c = built();
+      await runPass(c, ctx, issue);
+      expect(stateOf(c).head).toBeUndefined();
+      expect(stateOf(c).last_push).toBeUndefined();
+    });
+
+    test("a step played by a person never sets last_push", async () => {
+      const c = fake([handoff(10, { step: "maintainer_review", round: 1 }), human(11, "maya", "/changes_requested")]);
+      c.pr = pr(A, BOT);
+      const r = await runPass(c, ctx, issue);
+      if (r.outcome === "handoff") expect(stateOf(c)).toMatchObject({ head: A });
+      expect(stateOf(c).last_push).toBeUndefined();
+    });
+
+    test("the need_input restart records head", async () => {
+      const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/need_input", code(10)), human(12, "maya", "Use 2.")], "open", [], { maya: "write" });
+      c.pr = pr(A, "maya");
+      await runPass(c, ctx, issue);
+      expect(stateOf(c)).toMatchObject({ step: "build", result: "need_input", head: A });
+    });
   });
 
   describe("chain", () => {

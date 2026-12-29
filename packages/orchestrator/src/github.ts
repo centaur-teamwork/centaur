@@ -17,6 +17,22 @@ export interface GitHubIssue {
 export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
 const PERMISSIONS: readonly string[] = ["admin", "maintain", "write", "triage", "read", "none"];
 
+export interface PullRequestInfo {
+  number: number;
+  state: "open" | "closed" | "merged";
+  /** SHA of the head commit: 40 lowercase hex characters. */
+  head: string;
+  /** Login of the head commit's author; empty when GitHub doesn't link the commit to an account. */
+  headAuthor: string;
+}
+
+/** `none`: no check runs and no statuses on the commit. */
+export type ChecksResult = "failed" | "pending" | "passed" | "none";
+
+const SHA = /^[0-9a-f]{40}$/;
+const BRANCH = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
+const FAILED_CONCLUSIONS: readonly string[] = ["failure", "timed_out", "cancelled", "action_required", "startup_failure"];
+
 export interface GitHubClient {
   getIssue(issue: number): Promise<GitHubIssue>;
   /** All comments of the issue, oldest first. */
@@ -29,6 +45,10 @@ export interface GitHubClient {
   /** The login's permission on the repository; `"none"` for a login that isn't a collaborator. */
   getPermission(login: string): Promise<Permission>;
   closeIssue(issue: number, reason: "completed" | "not_planned"): Promise<void>;
+  /** The most recently created pull request whose head is `branch` in this repository; `undefined` if none. */
+  findPullRequest(branch: string): Promise<PullRequestInfo | undefined>;
+  /** Combines all check runs and commit statuses on the commit (not only required ones). */
+  getChecks(sha: string): Promise<ChecksResult>;
 }
 
 export interface GitHubClientOptions {
@@ -89,6 +109,10 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       }
     }
     return undefined;
+  }
+
+  function assertSha(sha: string): void {
+    if (typeof sha !== "string" || !SHA.test(sha)) throw new Error(`sha must be 40 lowercase hex characters, got ${JSON.stringify(sha)}`);
   }
 
   return {
@@ -152,6 +176,45 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
         throw new Error(`close reason must be "completed" or "not_planned", got ${JSON.stringify(reason)}`);
       }
       await request("PATCH", `${API}${repo}/issues/${issue}`, { state: "closed", state_reason: reason });
+    },
+    async findPullRequest(branch) {
+      if (typeof branch !== "string" || !BRANCH.test(branch) || branch.split("/").some((p) => p === "." || p === ".." || p.endsWith(".lock"))) {
+        throw new Error(`branch name is not safe to use, got ${JSON.stringify(branch)}`);
+      }
+      const owner = repository.split("/")[0]!;
+      const head = encodeURIComponent(`${owner}:${branch}`);
+      const list = (await (
+        await request("GET", `${API}${repo}/pulls?head=${head}&state=all&sort=created&direction=desc&per_page=1`)
+      ).json()) as Array<{ number: number; state: string; merged_at?: string | null; head: { sha: string } }>;
+      const pr = list[0];
+      if (pr === undefined) return undefined;
+      assertSha(pr.head.sha);
+      const commit = (await (await request("GET", `${API}${repo}/commits/${pr.head.sha}`)).json()) as { author?: { login?: string } | null };
+      const state = pr.merged_at ? "merged" : pr.state === "open" ? "open" : "closed";
+      return { number: pr.number, state, head: pr.head.sha, headAuthor: commit.author?.login ?? "" };
+    },
+    async getChecks(sha) {
+      assertSha(sha);
+      const runs: Array<{ status?: string | null; conclusion?: string | null }> = [];
+      let url: string | undefined = `${API}${repo}/commits/${sha}/check-runs?per_page=100`;
+      while (url !== undefined) {
+        const response = await request("GET", url);
+        const page = (await response.json()) as { check_runs?: typeof runs };
+        runs.push(...(page.check_runs ?? []));
+        url = nextUrl(response.headers.get("link"));
+      }
+      const status = (await (await request("GET", `${API}${repo}/commits/${sha}/status`)).json()) as {
+        state?: string;
+        total_count?: number;
+        statuses?: unknown[];
+      };
+      const statusCount = status.total_count ?? status.statuses?.length ?? 0;
+      if (runs.some((r) => r.conclusion != null && FAILED_CONCLUSIONS.includes(r.conclusion)) || status.state === "failure" || status.state === "error") {
+        return "failed";
+      }
+      if (runs.some((r) => r.status !== "completed") || (status.state === "pending" && statusCount > 0)) return "pending";
+      if (runs.length > 0 || statusCount > 0) return "passed";
+      return "none";
     },
   };
 }

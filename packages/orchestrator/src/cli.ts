@@ -47,6 +47,8 @@ function dryRun(client: GitHubClient, print: (line: string) => void): GitHubClie
       print(`remove label ${JSON.stringify(label)} from #${issue}`);
     },
     getPermission: (login) => client.getPermission(login),
+    findPullRequest: (branch) => client.findPullRequest(branch),
+    getChecks: (sha) => client.getChecks(sha),
     async closeIssue(issue, reason) {
       print(`close #${issue} as ${reason}`);
     },

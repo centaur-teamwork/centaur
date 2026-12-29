@@ -41,6 +41,8 @@ function fake(comments: GitHubComment[]) {
     async removeLabel(_i: number, l: string) { f.writes++; f.labels = f.labels.filter((x) => x !== l); },
     async getPermission() { return "none" as const; },
     async closeIssue(_i: number, r: string) { f.writes++; f.closed = r; },
+    async findPullRequest() { return undefined; },
+    async getChecks() { return "none" as const; },
   };
   return f satisfies GitHubClient & object;
 }

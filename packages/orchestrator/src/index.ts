@@ -2,3 +2,5 @@
 // Plain code, no AI. Holds the GitHub App key and the signing key.
 
 export { fillPlaceholders, PlaceholderError } from "./prompt.js";
+export { parseRole, RoleFileError } from "./role.js";
+export type { AgentRole, PersonRole, Role, Access } from "./role.js";

@@ -102,6 +102,9 @@ YAML front matter that Centaur enforces, then the instructions ([how to write th
 `limits`, `deadline` and `reminder` can be left out; the role then uses the `defaults` in `centaur.yaml`. Every
 other field is required for the kind of role it applies to.
 
+The role's title is the first `# ` heading of its instructions, and Centaur shows 🤖 before an agent role's
+title and 👤 before a person's.
+
 | `access` | The agent can |
 |---|---|
 | `comment` | Comment on its issue |

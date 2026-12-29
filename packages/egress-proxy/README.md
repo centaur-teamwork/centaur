@@ -15,11 +15,12 @@ small Node program with no dependencies. It holds no keys and never looks inside
   IPv6 is checked as IPv4). It connects only to an address that passed. If the name can't be resolved or
   connected to, it answers 502.
 - More than `CENTAUR_MAX_CONNECTIONS` tunnels get 503. A tunnel idle for `CENTAUR_IDLE_TIMEOUT_MS` is
-  closed. A connection that sends no complete request head within 10 seconds is closed.
-- One JSON line on stdout per `CONNECT`: `time`, `client`, `host`, `result` (`allowed`, or the reason:
+  closed. An upstream connect that takes more than 10 seconds per address is abandoned, and it is
+  abandoned at once if the client goes away. A connection that sends no complete request head within 10 seconds is closed.
+- One JSON line on stdout per `CONNECT`: `time`, `client`, `host`, `port` (`null` if the target couldn't be parsed), `result` (`allowed`, or the reason:
   `invalid_host`, `port_not_allowed`, `host_not_allowed`, `private_address`, `too_many_connections`,
   `resolve_failed`, `connect_failed`), `bytesToUpstream`, `bytesFromUpstream`, `durationMs`. For an allowed
-  tunnel the line is written when it closes. Nothing from inside a tunnel is logged.
+  tunnel the line is written when it closes. Nothing from inside a tunnel is logged. The only other stdout line is a JSON `listening` event at start-up.
 
 ## The allowlist file
 

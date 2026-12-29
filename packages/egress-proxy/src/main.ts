@@ -1,5 +1,5 @@
 // Reads the environment and starts the egress proxy.
-import { createEgressProxy } from "./proxy.js";
+import { createEgressProxy, listeningLine } from "./proxy.js";
 
 function intFromEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -19,8 +19,9 @@ const proxy = createEgressProxy({
   idleTimeoutMs: intFromEnv("CENTAUR_IDLE_TIMEOUT_MS", 10 * 60 * 1000),
   headTimeoutMs: 10_000,
   reloadIntervalMs: 15_000,
+  connectTimeoutMs: 10_000,
 });
-proxy.server.listen(port, () => console.log(`egress proxy listening on ${port}`));
+proxy.server.listen(port, () => console.log(listeningLine(port)));
 
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
   process.on(sig, () => void proxy.close().then(() => process.exit(0)));

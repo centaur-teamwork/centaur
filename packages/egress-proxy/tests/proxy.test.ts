@@ -1,15 +1,16 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer, connect, type AddressInfo, type Server, type Socket } from "node:net";
+import { createServer, connect, Socket, type AddressInfo, type Server } from "node:net";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { createEgressProxy, type EgressProxy, type EgressProxyConfig } from "../src/proxy.js";
+import { createEgressProxy, listeningLine, type EgressProxy, type EgressProxyConfig } from "../src/proxy.js";
 
 let upstream: Server;
 let upstreamPort: number;
 let proxy: EgressProxy | undefined;
 let proxyPort: number;
 let lines: string[];
+let connector: ((a: string, p: number) => Socket) | undefined;
 let warnings: string[];
 let dir: string;
 let file: string;
@@ -18,6 +19,7 @@ const resolved: Record<string, string[]> = {};
 
 beforeEach(async () => {
   lines = [];
+  connector = undefined;
   warnings = [];
   dir = mkdtempSync(join(tmpdir(), "egress-"));
   file = join(dir, "hosts");
@@ -45,7 +47,7 @@ async function start(over: Partial<EgressProxyConfig> = {}, blocked?: (a: string
     { allowedHostsFile: file, maxConnections: 200, idleTimeoutMs: 60_000, headTimeoutMs: 10_000, reloadIntervalMs: 20, ...over },
     {
       lookup: async (h) => resolved[h] ?? ["127.0.0.1"],
-      connect: (_a, _p) => connect({ host: "127.0.0.1", port: upstreamPort }),
+      connect: (a, p) => (connector ? connector(a, p) : connect({ host: "127.0.0.1", port: upstreamPort })),
       // relaxed for the fake upstream on loopback; the real check is tested in addresses.test.ts
       isBlockedAddress: blocked ?? ((a) => a !== "127.0.0.1" && /^(10\.|100\.64\.|::ffff:)/.test(a)),
       logLine: (l) => myLines.push(l),
@@ -123,6 +125,7 @@ test.each([
   expect((await connectReq(target)).status).toBe(code);
   await waitFor(() => lines.length === 1);
   expect(logs()[0]).toMatchObject({ result: reason });
+  if (reason === "port_not_allowed") expect(logs()[0]).toMatchObject({ host: "example.com", port: Number(target.split(":")[1]) });
 });
 
 test.each([["10.0.0.5"], ["100.64.1.1"], ["::ffff:192.168.1.1"]])("allowed name resolving to %s is refused", async (addr) => {
@@ -198,4 +201,34 @@ test("unresolvable host gives 502 and a log line", async () => {
   expect((await connectReq("example.com:443")).status).toBe(502);
   await waitFor(() => lines.length === 1);
   expect(logs()[0]).toMatchObject({ result: "resolve_failed" });
+});
+
+test("an upstream connect that hangs is abandoned after the timeout", async () => {
+  const made: Socket[] = [];
+  connector = () => (made[made.length] = new Socket());
+  await start({ connectTimeoutMs: 100 });
+  expect((await connectReq("example.com:443")).status).toBe(502);
+  expect(made).toHaveLength(1);
+  expect(made[0]!.destroyed).toBe(true);
+  await waitFor(() => lines.length === 1);
+  expect(logs()[0]).toMatchObject({ result: "connect_failed" });
+});
+
+test("a pending upstream connect is destroyed when the client goes away, and the slot is freed", async () => {
+  const made: Socket[] = [];
+  connector = () => (made[made.length] = new Socket());
+  await start({ connectTimeoutMs: 60_000, maxConnections: 1 });
+  const s = dial();
+  s.write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n");
+  await waitFor(() => made.length === 1);
+  s.destroy();
+  await waitFor(() => made[0]!.destroyed);
+  await waitFor(() => lines.length === 1);
+  expect(logs()[0]).toMatchObject({ result: "connect_failed" });
+  connector = undefined;
+  expect((await connectReq("example.com:443")).status).toBe(200);
+});
+
+test("the listening line is JSON", () => {
+  expect(JSON.parse(listeningLine(3128, 0))).toEqual({ time: "1970-01-01T00:00:00.000Z", event: "listening", port: 3128 });
 });

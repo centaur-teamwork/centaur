@@ -23,6 +23,8 @@ export interface EgressProxyConfig {
   headTimeoutMs: number;
   /** How often the allowlist file is checked for changes. */
   reloadIntervalMs: number;
+  /** How long one upstream connect may take, per address. Default 10 seconds. */
+  connectTimeoutMs?: number | undefined;
 }
 
 export interface EgressProxyDeps {
@@ -151,10 +153,12 @@ export function createEgressProxy(config: EgressProxyConfig, partial: Partial<Eg
     const target = req.url ?? "";
     const clientAddress = client.remoteAddress ?? "";
     let host = target;
+    let port: number | null = null;
     let bytesToUpstream = head.length;
     let bytesFromUpstream = 0;
     let logged = false;
     let upstream: Socket | undefined;
+    let pending: Socket | undefined;
     let slot = false;
 
     const log = (result: Reason): void => {
@@ -165,6 +169,7 @@ export function createEgressProxy(config: EgressProxyConfig, partial: Partial<Eg
           time: new Date(startedAt).toISOString(),
           client: clientAddress,
           host,
+          port,
           result,
           bytesToUpstream,
           bytesFromUpstream,
@@ -191,16 +196,32 @@ export function createEgressProxy(config: EgressProxyConfig, partial: Partial<Eg
     const parsed = parseTarget(target);
     if (!parsed || !isValidHostname(parsed.host)) return refuse("invalid_host");
     host = normalizeHost(parsed.host);
+    port = parsed.port;
     if (parsed.port !== 443) return refuse("port_not_allowed");
     if (!isHostAllowed(allowlist, host)) return refuse("host_not_allowed");
     if (active >= config.maxConnections) return refuse("too_many_connections");
     active++;
     slot = true;
 
+    // Read the client while the upstream connects, so that a client that goes away is noticed.
+    // Bytes it sends early are held (up to a limit) and sent once the tunnel is up.
+    const early: Buffer[] = [];
+    let earlyBytes = 0;
+    const onEarlyData = (d: Buffer): void => {
+      early.push(d);
+      earlyBytes += d.length;
+      if (earlyBytes > 64 * 1024) client.destroy();
+    };
+    client.on("data", onEarlyData);
+    // The server allows half-open sockets, so a FIN is not a close; before the tunnel is up it means the client left.
+    const onEarlyEnd = () => client.destroy();
+    client.once("end", onEarlyEnd);
+
     let clientGone = false;
     client.once("close", () => {
       clientGone = true;
       upstream?.destroy();
+      pending?.destroy();
     });
 
     void (async () => {
@@ -221,11 +242,21 @@ export function createEgressProxy(config: EgressProxyConfig, partial: Partial<Eg
       let connected: Socket | undefined;
       for (const address of addresses) {
         const s = deps.connect(address, 443);
+        pending = s;
         const ok = await new Promise<boolean>((resolve) => {
-          s.once("connect", () => resolve(true));
-          s.once("error", () => resolve(false));
-          s.once("close", () => resolve(false));
+          const timer = setTimeout(() => {
+            s.destroy();
+            resolve(false);
+          }, config.connectTimeoutMs ?? 10_000);
+          const end = (v: boolean) => {
+            clearTimeout(timer);
+            resolve(v);
+          };
+          s.once("connect", () => end(true));
+          s.once("error", () => end(false));
+          s.once("close", () => end(false));
         });
+        pending = undefined;
         if (ok) {
           connected = s;
           break;
@@ -242,7 +273,11 @@ export function createEgressProxy(config: EgressProxyConfig, partial: Partial<Eg
       upstream.removeAllListeners("error");
       upstream.removeAllListeners("close");
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      client.off("data", onEarlyData);
+      client.off("end", onEarlyEnd);
       if (head.length > 0) upstream.write(head);
+      for (const d of early) upstream.write(d);
+      bytesToUpstream += earlyBytes;
       client.on("data", (d: Buffer) => (bytesToUpstream += d.length));
       upstream.on("data", (d: Buffer) => (bytesFromUpstream += d.length));
       client.setTimeout(config.idleTimeoutMs);
@@ -279,4 +314,9 @@ export function createEgressProxy(config: EgressProxyConfig, partial: Partial<Eg
         for (const s of sockets) s.destroy();
       }),
   };
+}
+
+/** The start-up line on stdout; JSON like every other line. */
+export function listeningLine(port: number, now: number = Date.now()): string {
+  return JSON.stringify({ time: new Date(now).toISOString(), event: "listening", port });
 }

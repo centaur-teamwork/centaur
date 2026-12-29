@@ -24,6 +24,16 @@ Every design choice is checked against three principles: harmony, not competitio
 - The App, signing and model keys never enter an agent's job.
 - The team's workflow and roles live in `.centaur/`, read from the default branch only.
 
+## Handoff comments
+
+The issue is Centaur's only record of where work stands, and that record is its **handoff comments**. A handoff
+hands a step to a role. It has a header line (`🧭 Centaur · <step>`), the accepted result that led to it (with a
+link), the line `Step <step> starts (round <n>): <role>` with the people for a person's role, and, for a
+person's role, the results to choose from. It ends with a hidden state line, `<!-- centaur-state: {...} -->`,
+which records the step, its round, the result that led to it and the agent step that last pushed to the pull
+request, and then the signature line. Centaur trusts only its latest correctly signed handoff. The code is in
+`packages/orchestrator/src/handoff.ts` and `handoff-signature.ts`.
+
 ## Stack
 
 TypeScript on Node.js, in one repository. Installed with a Helm chart.

@@ -25,7 +25,7 @@ test("lists all missing names", () => {
 test("lists all unknown names", () => {
   const e = fail("{{a}}", { a: "1", typo: "2", other: "3" });
   expect(e.unknown).toEqual(["typo", "other"]);
-  expect(e.message).toContain("typo, other");
+  expect(e.message).toContain('"typo", "other"');
 });
 
 test("reports malformed placeholders", () => {
@@ -50,4 +50,15 @@ test("fills the real preamble", () => {
   const names = new Set([...text.matchAll(/\{\{([a-z][a-z0-9_]*)\}\}/g)].map((m) => m[1] as string));
   const values = Object.fromEntries([...names].map((n) => [n, `<${n}>`]));
   expect(fillPlaceholders(text, values)).not.toContain("{{");
+});
+
+test("flags unused non-enumerable values", () => {
+  const values: Record<string, string> = { issue: "1" };
+  Object.defineProperty(values, "typo", { value: "2", enumerable: false });
+  expect(fail("Issue #{{issue}}", values).unknown).toEqual(["typo"]);
+});
+
+test("quotes unknown names so odd keys are visible", () => {
+  const e = fail("x", { "a, b": "1", "": "2" });
+  expect(e.message).toContain('"a, b", ""');
 });

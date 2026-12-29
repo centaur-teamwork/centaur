@@ -7,7 +7,7 @@ export class PlaceholderError extends Error {
   constructor(missing: readonly string[], unknown: readonly string[], malformed: readonly string[]) {
     const parts: string[] = [];
     if (missing.length > 0) parts.push(`missing values for: ${missing.join(", ")}`);
-    if (unknown.length > 0) parts.push(`values given for names not in the text: ${unknown.join(", ")}`);
+    if (unknown.length > 0) parts.push(`values given for names not in the text: ${unknown.map((u) => JSON.stringify(u)).join(", ")}`);
     if (malformed.length > 0) parts.push(`malformed placeholders: ${malformed.map((m) => JSON.stringify(m)).join(", ")}`);
     super(`Cannot fill prompt: ${parts.join("; ")}`);
     this.name = "PlaceholderError";
@@ -41,7 +41,7 @@ export function fillPlaceholders(text: string, values: Readonly<Record<string, s
     return values[name] as string;
   });
 
-  const unknown = Object.keys(values).filter((k) => !used.has(k));
+  const unknown = Object.getOwnPropertyNames(values).filter((k) => !used.has(k));
   if (missing.size > 0 || unknown.length > 0 || malformed.length > 0) {
     throw new PlaceholderError([...missing], unknown, malformed);
   }

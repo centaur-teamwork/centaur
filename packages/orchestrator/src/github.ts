@@ -4,8 +4,8 @@ import type { IssueComment } from "./assess.js";
 const API = "https://api.github.com";
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
-/** A comment as read from GitHub. Same shape as `IssueComment`; `isApp` is `user.type === "Bot"`. */
-export type GitHubComment = IssueComment;
+/** A comment as read from GitHub. Same shape as `IssueComment` without `isOrchestrator`; `isApp` is `user.type === "Bot"`. */
+export type GitHubComment = Omit<IssueComment, "isOrchestrator">;
 
 /** What a pass needs to know about the issue itself. */
 export interface GitHubIssue {

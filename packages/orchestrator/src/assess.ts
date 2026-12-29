@@ -14,8 +14,10 @@ export interface IssueComment {
   url: string;
   /** GitHub login of the author. */
   author: string;
-  /** Whether the author is Centaur's App. */
+  /** Whether the author is the agent App. */
   isApp: boolean;
+  /** Whether the author is the orchestrator App. */
+  isOrchestrator: boolean;
   body: string;
 }
 
@@ -38,12 +40,14 @@ export type AssessAction =
   | { kind: "reply"; commentId: number; reason: string };
 
 export type Assessment =
-  | { kind: "no_handoff" }
+  | { kind: "no_handoff"; broken?: number[] }
   | {
       kind: "handoff";
       handoff: { commentId: number; state: HandoffState };
       accepted?: { name: string; url: string; commentId: number };
       actions: AssessAction[];
+      /** IDs of orchestrator handoffs that don't fit the chain; empty when the chain is sound. */
+      broken: number[];
     };
 
 /** Start of the note Centaur puts on a comment it doesn't accept. */
@@ -60,14 +64,21 @@ function signedState(c: IssueComment, ctx: AssessContext): HandoffState | undefi
  */
 export function assessIssue(comments: readonly IssueComment[], ctx: AssessContext): Assessment {
   const handoffIds: number[] = [];
+  const broken: number[] = [];
   let latest: { index: number; state: HandoffState } | undefined;
   comments.forEach((c, index) => {
+    if (!c.isOrchestrator) return; // a copy by anyone else is just a comment
     const state = signedState(c, ctx);
     if (state === undefined) return;
+    const before = latest === undefined ? undefined : comments[(latest as { index: number }).index]!.id;
+    if (state.previous !== before) {
+      broken.push(c.id);
+      return;
+    }
     handoffIds.push(c.id);
     latest = { index, state };
   });
-  if (latest === undefined) return { kind: "no_handoff" };
+  if (latest === undefined) return broken.length > 0 ? { kind: "no_handoff", broken } : { kind: "no_handoff" };
   const { index, state } = latest as { index: number; state: HandoffState };
   const handoffId = comments[index]!.id;
   const earlier = handoffIds.filter((id) => id !== handoffId);
@@ -138,7 +149,7 @@ export function assessIssue(comments: readonly IssueComment[], ctx: AssessContex
     }
   }
 
-  const out: Assessment = { kind: "handoff", handoff: { commentId: handoffId, state }, actions };
+  const out: Assessment = { kind: "handoff", handoff: { commentId: handoffId, state }, actions, broken };
   if (accepted !== undefined) out.accepted = accepted;
   return out;
 }

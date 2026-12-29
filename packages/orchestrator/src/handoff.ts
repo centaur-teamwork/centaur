@@ -15,6 +15,8 @@ export interface HandoffState {
   last_push?: string;
   /** URL of the answer that restarted the step after `need_input`. Given only in the restarting handoff. */
   answer_url?: string;
+  /** Comment ID of the handoff this one follows; none on the first handoff of the issue. */
+  previous?: number;
 }
 
 export interface HandoffInput {
@@ -35,6 +37,9 @@ export function writeHandoff(input: HandoffInput): string {
   if (!step) throw new Error(`Unknown step ${show(state.step)}.`);
   if (!Number.isInteger(state.round) || state.round < 1) {
     throw new Error(`The round must be a whole number of 1 or more, not ${show(state.round)}.`);
+  }
+  if (state.previous !== undefined && !(Number.isSafeInteger(state.previous) && state.previous > 0)) {
+    throw new Error(`The previous handoff must be a comment ID above 0, not ${show(state.previous)}.`);
   }
   if (state.result_url !== undefined && !state.result) {
     throw new Error("A result URL needs the result's name.");
@@ -67,6 +72,7 @@ function stateJson(state: HandoffState): Record<string, unknown> {
   if (state.result !== undefined) json.result = state.result;
   if (state.last_push !== undefined) json.last_push = state.last_push;
   if (state.answer_url !== undefined) json.answer_url = state.answer_url;
+  if (state.previous !== undefined) json.previous = state.previous;
   return json;
 }
 
@@ -92,7 +98,11 @@ export function readHandoffState(text: string, workflow: Workflow): HandoffState
   for (const key of ["result_url", "result", "last_push", "answer_url"]) {
     if (o[key] !== undefined && typeof o[key] !== "string") return undefined;
   }
+  if (o.previous !== undefined && (typeof o.previous !== "number" || !Number.isSafeInteger(o.previous) || o.previous < 1)) {
+    return undefined;
+  }
   const state: HandoffState = { step: o.step, round: o.round };
+  if (o.previous !== undefined) state.previous = o.previous;
   if (o.result_url !== undefined) state.result_url = o.result_url as string;
   if (o.result !== undefined) state.result = o.result as string;
   if (o.last_push !== undefined) state.last_push = o.last_push as string;

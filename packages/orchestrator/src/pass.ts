@@ -26,8 +26,10 @@ export interface PassContext {
   roles: Readonly<Record<string, Role>>;
   /** Person role name to the GitHub usernames who play it (`people` in centaur.yaml). */
   people: Readonly<Record<string, readonly string[]>>;
-  /** Login of Centaur's App, for example `centaur-teamwork-agent[bot]`. */
-  botLogin: string;
+  /** Login of the orchestrator App, for example `centaur-teamwork-orchestrator[bot]`. */
+  orchestratorLogin: string;
+  /** Login of the agent App, for example `centaur-teamwork-agent[bot]`. */
+  agentLogin: string;
 }
 
 export type Outcome =
@@ -52,6 +54,7 @@ export type PassReport = PassBase & Outcome;
 
 const WRITE_PERMISSIONS: readonly string[] = ["write", "maintain", "admin"];
 
+const brokenLine = "<!-- centaur-broken-chain -->";
 const replyLine = (id: number) => `<!-- centaur-reply: ${id} -->`;
 
 /** One pass over an issue: reads it, decides where it stands, and acts once. Safe to run again. */
@@ -64,12 +67,14 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   if (info.state === "closed") return done({ outcome: "nothing", reason: "closed" });
   if (info.labels.includes(PAUSED_LABEL)) return done({ outcome: "nothing", reason: "paused" });
 
-  const bot = context.botLogin.toLowerCase();
+  const orchestrator = context.orchestratorLogin.toLowerCase();
+  const agent = context.agentLogin.toLowerCase();
   const listed = await client.listComments(issue);
-  const botIds = new Set(listed.filter((c) => c.isApp).map((c) => c.id)); // any bot, not only Centaur's App
+  const botIds = new Set(listed.filter((c) => c.isApp).map((c) => c.id)); // any bot, not only ours
   const comments: IssueComment[] = listed.map((c) => ({
     ...c,
-    isApp: c.isApp && c.author.toLowerCase() === bot,
+    isApp: c.isApp && c.author.toLowerCase() === agent,
+    isOrchestrator: c.isApp && c.author.toLowerCase() === orchestrator,
   }));
   const ctx: AssessContext = {
     key: context.key,
@@ -80,6 +85,18 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     people: context.people,
   };
   const assessment = assessIssue(comments, ctx);
+  const broken = assessment.broken ?? [];
+  if (broken.length > 0) {
+    await client.addLabel(issue, PAUSED_LABEL);
+    if (!comments.some((c) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === brokenLine))) {
+      const ids = broken.map((id) => `#issuecomment-${id}`).join(", ");
+      await client.postComment(
+        issue,
+        `🧭 Centaur · paused\n\nThe handoff record is out of order: the handoff comments ${ids} don't fit the chain. The issue is paused; a person must check it.\n\n${brokenLine}`,
+      );
+    }
+    return done({ outcome: "paused" });
+  }
   if (assessment.kind === "no_handoff") return done({ outcome: "nothing", reason: "no_handoff" });
 
   const pause = assessment.actions.some((a) => a.kind === "mark" && a.pause);
@@ -94,7 +111,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
       marked.push(comment.id);
     } else {
       const line = replyLine(comment.id);
-      const exists = comments.some((c) => c.isApp && c.body.split(/\r?\n/).some((l) => l.trim() === line));
+      const exists = comments.some((c) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === line));
       if (exists) continue;
       await client.postComment(issue, `@${comment.author} ${action.reason}\n\n${line}`);
       replied.push(comment.id);
@@ -130,6 +147,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     }
     const next: HandoffState = { step: state.step, round: state.round, result: "need_input", result_url: accepted.url, answer_url: answer.url };
     if (state.last_push !== undefined) next.last_push = state.last_push;
+    next.previous = assessment.handoff.commentId;
     const roleName = step.role;
     if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
     const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
@@ -163,7 +181,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     return done({ outcome: "limit_reached" });
   }
 
-  const state = transition.state;
+  const state: HandoffState = { ...transition.state, previous: assessment.handoff.commentId };
   const roleName = context.workflow.steps[state.step]!.role;
   if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
   const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];

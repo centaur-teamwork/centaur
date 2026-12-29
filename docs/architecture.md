@@ -12,7 +12,7 @@ Centaur runs on the team's Kubernetes cluster and has four components:
 |---|---|---|
 | **Orchestrator** | Watches issues, follows the workflow, starts and stops agent jobs. Plain code, no AI. | Both GitHub App keys and the signing key |
 | **Agent job** | Runs one step: the Pi coding agent with one role's instructions. | Its own short-lived GitHub token and model access |
-| **AI proxy** | Passes model requests to the provider and adds the key. | The model key |
+| **[AI proxy](../packages/ai-proxy/README.md)** | Passes model requests to the provider and adds the key. | The model key |
 | **Egress proxy** | Lets agents reach only GitHub and the hosts the team allows. | Nothing |
 
 ## Rules that don't change

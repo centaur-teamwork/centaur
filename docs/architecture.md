@@ -10,7 +10,7 @@ Centaur runs on the team's Kubernetes cluster and has four components:
 
 | Component | Does | Holds |
 |---|---|---|
-| **Orchestrator** | Watches issues, follows the workflow, starts and stops agent jobs. Plain code, no AI. | The GitHub App key and the signing key |
+| **Orchestrator** | Watches issues, follows the workflow, starts and stops agent jobs. Plain code, no AI. | Both GitHub App keys and the signing key |
 | **Agent job** | Runs one step: the Pi coding agent with one role's instructions. | Its own short-lived GitHub token and model access |
 | **AI proxy** | Passes model requests to the provider and adds the key. | The model key |
 | **Egress proxy** | Lets agents reach only GitHub and the hosts the team allows. | Nothing |
@@ -21,7 +21,7 @@ Every design choice is checked against three principles: harmony, not competitio
 
 - Only people approve and merge.
 - The issue is the record: there is no database.
-- The App, signing and model keys never enter an agent's job.
+- The GitHub App keys, the signing key and the model keys never enter an agent's job. Centaur uses two GitHub Apps; see [GitHub Apps](github-apps.md).
 - The team's workflow and roles live in `.centaur/`, read from the default branch only.
 
 ## Handoff comments
@@ -48,13 +48,13 @@ On each pass the orchestrator reads the issue's comments and decides where it st
 (`assessIssue` in `packages/orchestrator/src/assess.ts`). It trusts only the latest correctly signed handoff,
 and only comments after it matter. The first valid result after it counts. Signed handoffs are never results.
 
-- **From Centaur's App (an agent's step):** a result with a missing or wrong job code is marked
+- **From the agent App (an agent's step):** a result with a missing or wrong job code is marked
   **Not accepted** and pauses the issue. A second result for the same job, or a late one from a stopped job
   (its code matches an earlier handoff), is marked but doesn't pause. An invalid result is marked and pauses.
 - **From a person (an agent's step):** a result-like comment gets a reply that it doesn't count.
 - **A person's step:** the first valid result from a person listed for the role counts. An invalid one from
   such a person, or any result from someone else, gets a reply; Centaur never edits a person's comment or
-  pauses for it. A result from the App is marked and pauses, as an agent can't play a person's role.
+  pauses for it. A result from the agent App is marked and pauses, as an agent can't play a person's role.
 - A comment that already starts with the note `⚠️ **Not accepted by Centaur` is skipped, so a pass can run
   again without marking twice.
 
@@ -69,7 +69,7 @@ TypeScript on Node.js, in one repository. Installed with a Helm chart.
 | `packages/orchestrator`, `packages/agent-job`, `packages/ai-proxy`, `packages/egress-proxy` | One package per component: code in `src/`, unit tests in `tests/` |
 | `prompts/` | The instructions Centaur gives agents itself: the preamble and the retrospective. Until the orchestrator is built, [the notes there](../prompts/README.md) say how it must run them. |
 | `templates/` | The default workflow, roles and settings a team starts from |
-| `docs/` | This page, the [format of the `.centaur/` files](centaur-files.md) and [how to write roles](writing-roles.md) |
+| `docs/` | This page, [the two GitHub Apps](github-apps.md), the [format of the `.centaur/` files](centaur-files.md) and [how to write roles](writing-roles.md) |
 
 ## Building and testing
 
@@ -79,7 +79,7 @@ TypeScript on Node.js, in one repository. Installed with a Helm chart.
 
 ## Run one pass by hand
 
-Build once, then run one pass over one issue as Centaur's GitHub App:
+Build once, then run one pass over one issue as Centaur's **orchestrator App**:
 
 ```sh
 npm run build -w @centaur/orchestrator
@@ -89,9 +89,9 @@ CENTAUR_BOT_LOGIN=<the App's bot login> \
   node packages/orchestrator/dist/cli.js pass <issue> --repo <owner/name> --config <dir> [--dry-run]
 ```
 
-- `CENTAUR_GITHUB_TOKEN` is an installation token you made yourself; the command never creates tokens.
+- `CENTAUR_GITHUB_TOKEN` is an installation token of the **orchestrator App** that you made yourself; the command never creates tokens.
 - `CENTAUR_KEY_FILE` holds the orchestrator's key as raw bytes, at least 32.
-- `CENTAUR_BOT_LOGIN` is the App's bot login, for example `centaur-app[bot]`.
+- `CENTAUR_BOT_LOGIN` is the bot login of the App that posts handoffs, for example `centaur-app[bot]`.
 - `--config` is a directory laid out like `.centaur/` (`centaur.yaml`, `workflow.yaml`, `roles/*.md`).
 - The command prints the report as JSON on one line. With `--dry-run` it reads from GitHub but only prints each
   write it would make, one per line, before the report.

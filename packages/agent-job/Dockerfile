@@ -3,9 +3,7 @@
 # No secrets here: the job key, the GitHub token and the prompt arrive at run time.
 
 # node:24-slim, pinned by digest.
-# TODO(maintainer): replace the placeholder digest with the current `node:24-slim` digest
-# (`docker buildx imagetools inspect node:24-slim`); the build fails until you do.
-FROM node:24-slim@sha256:0000000000000000000000000000000000000000000000000000000000000000
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 ARG GH_VERSION=2.108.0
 ARG GH_SHA256_AMD64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
@@ -40,7 +38,7 @@ RUN npm ci --omit=dev -w @centaur/agent-job
 COPY packages/agent-job/tsconfig.json packages/agent-job/tsconfig.build.json packages/agent-job/
 COPY packages/agent-job/src packages/agent-job/src
 # Build with tsc in a throwaway copy that has the dev dependencies; keep only dist/ in the final image.
-RUN cp -r /app /build && cd /build && npm ci -w @centaur/agent-job \
+RUN cp -r /app /build && cd /build && npm ci --include-workspace-root -w @centaur/agent-job \
     && npm run build -w @centaur/agent-job \
     && cp -r packages/agent-job/dist /app/packages/agent-job/dist \
     && rm -rf /build

@@ -1,4 +1,5 @@
 import { isScalar, parseDocument, visit } from "yaml";
+import type { Role } from "./role.js";
 import { show } from "./show.js";
 
 export interface WorkflowResult {
@@ -204,4 +205,111 @@ export function parseWorkflow(text: string): Workflow {
 
   if (problems.length > 0) return fail();
   return { start: start as string, steps };
+}
+
+/**
+ * Checks the rules about the workflow as a whole, given the roles that exist (by name).
+ * Returns nothing when the workflow follows them; otherwise throws one WorkflowFileError listing every problem.
+ * A step whose role is missing counts as an agent step.
+ */
+export function checkWorkflow(workflow: Workflow, roles: Readonly<Record<string, Role>>): void {
+  const problems: string[] = [];
+  const names = Object.keys(workflow.steps);
+  const isHuman = (s: string): boolean => {
+    const name = workflow.steps[s]!.role;
+    return Object.hasOwn(roles, name) && roles[name]!.kind === "human";
+  };
+  const edges = (s: string, keep: (r: WorkflowResult) => boolean = () => true): string[] =>
+    Object.values(workflow.steps[s]!.results)
+      .filter(keep)
+      .map((r) => r.next)
+      .filter((n) => Object.hasOwn(workflow.steps, n));
+
+  // Roles exist.
+  for (const s of names) {
+    const role = workflow.steps[s]!.role;
+    if (!Object.hasOwn(roles, role)) problems.push(`steps.${s}.role: no role named "${role}"`);
+  }
+
+  // Every step can reach an end.
+  const canEnd = new Set<string>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const s of names) {
+      if (canEnd.has(s)) continue;
+      const leads = Object.values(workflow.steps[s]!.results).some(
+        (r) => END_STEPS.includes(r.next) || canEnd.has(r.next),
+      );
+      if (leads) {
+        canEnd.add(s);
+        changed = true;
+      }
+    }
+  }
+  for (const s of names) {
+    if (!canEnd.has(s)) problems.push(`steps.${s}: can't reach closed_completed or closed_not_planned`);
+  }
+
+  // Agent loops have a limit: once results with max_rounds and person steps are dropped, no cycle may remain.
+  const done = new Set<string>();
+  const onPath: string[] = [];
+  const reported = new Set<string>();
+  const dfs = (s: string): void => {
+    onPath.push(s);
+    for (const n of edges(s, (r) => r.max_rounds === undefined)) {
+      if (isHuman(n)) continue;
+      const at = onPath.indexOf(n);
+      if (at >= 0) {
+        const cycle = onPath.slice(at);
+        const k = cycle.indexOf([...cycle].sort()[0]!);
+        const ordered = [...cycle.slice(k), ...cycle.slice(0, k)];
+        const key = ordered.join(" -> ");
+        if (!reported.has(key)) {
+          reported.add(key);
+          problems.push(
+            `steps.${ordered[0]}: loop of agent steps without a limit (${[...ordered, ordered[0]].join(" -> ")}); give one of its results max_rounds`,
+          );
+        }
+      } else if (!done.has(n)) dfs(n);
+    }
+    onPath.pop();
+    done.add(s);
+  };
+  for (const s of names) {
+    if (!isHuman(s) && !done.has(s)) dfs(s);
+  }
+
+  // Person steps.
+  const reaches = (from: string, target: string): boolean => {
+    const seen = new Set<string>();
+    const todo = [from];
+    while (todo.length > 0) {
+      const c = todo.pop()!;
+      if (c === target) return true;
+      if (seen.has(c)) continue;
+      seen.add(c);
+      todo.push(...edges(c));
+    }
+    return false;
+  };
+  for (const s of names) {
+    if (!isHuman(s)) continue;
+    const results = Object.entries(workflow.steps[s]!.results);
+    const merges = results.filter(([, r]) => r.next === "closed_completed").map(([n]) => n);
+    if (merges.length > 1) {
+      problems.push(
+        `steps.${s}.results: at most one result may lead to closed_completed, found ${merges.join(", ")}`,
+      );
+    }
+    if (merges.length >= 1) {
+      const back = results
+        .filter(([, r]) => Object.hasOwn(workflow.steps, r.next) && reaches(r.next, s))
+        .map(([n]) => n);
+      if (back.length > 1) {
+        problems.push(`steps.${s}.results: at most one result may lead back, found ${back.join(", ")}`);
+      }
+    }
+  }
+
+  if (problems.length > 0) throw new WorkflowFileError(problems);
 }

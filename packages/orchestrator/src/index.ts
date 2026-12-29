@@ -4,5 +4,5 @@
 export { fillPlaceholders, PlaceholderError } from "./prompt.js";
 export { parseRole, RoleFileError } from "./role.js";
 export type { AgentRole, PersonRole, Role, Access } from "./role.js";
-export { parseWorkflow, WorkflowFileError } from "./workflow.js";
+export { parseWorkflow, checkWorkflow, WorkflowFileError } from "./workflow.js";
 export type { Workflow, WorkflowStep, WorkflowResult } from "./workflow.js";

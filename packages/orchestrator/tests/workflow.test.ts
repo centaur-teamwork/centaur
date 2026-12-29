@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { parseWorkflow, WorkflowFileError } from "../src/index.js";
+import { checkWorkflow, parseRole, parseWorkflow, WorkflowFileError } from "../src/index.js";
+import type { AgentRole, Role } from "../src/index.js";
 
 const OK = `version: 1
 start: a
@@ -218,4 +219,154 @@ test("odd values in several fields give a WorkflowFileError naming all of them",
   expect(msg).toMatch(/version/);
   expect(msg).toMatch(/start/);
   expect(msg).toMatch(/steps/);
+});
+
+// --- checkWorkflow ---
+
+const ai = { kind: "ai" as const, icon: "🤖" as const, title: "T", instructions: "", model: { default: "m", allowed: ["m"], thinking: "low" }, limits: {}, access: "code" as const } satisfies Omit<AgentRole, "name">;
+const roleSet = (): Record<string, Role> => ({
+  dev: { ...ai, name: "dev" },
+  rev: { ...ai, name: "rev" },
+  boss: { name: "boss", kind: "human", icon: "👤", title: "T", instructions: "" },
+});
+
+/** steps: name -> [role, {result: next or "next:max"}] */
+function flow(steps: Record<string, [string, Record<string, string>]>): ReturnType<typeof parseWorkflow> {
+  let text = `version: 1\nstart: ${Object.keys(steps)[0]}\nsteps:\n`;
+  for (const [name, [role, results]] of Object.entries(steps)) {
+    text += `  ${name}:\n    role: ${role}\n    results:\n`;
+    for (const [r, spec] of Object.entries(results)) {
+      const [next, max] = spec.split(":");
+      text += `      ${r}:\n        next: ${next}\n        description: D.\n`;
+      if (max) text += `        max_rounds: ${max}\n`;
+    }
+  }
+  return parseWorkflow(text);
+}
+
+function check(w: ReturnType<typeof parseWorkflow>, roles = roleSet()): readonly string[] {
+  try {
+    checkWorkflow(w, roles);
+  } catch (e) {
+    expect(e).toBeInstanceOf(WorkflowFileError);
+    return (e as WorkflowFileError).problems;
+  }
+  return [];
+}
+
+test("template workflow passes with the template roles", () => {
+  const dir = new URL("../../../templates/", import.meta.url);
+  const w = parseWorkflow(readFileSync(new URL("workflow.yaml", dir), "utf8"));
+  const roles: Record<string, Role> = {};
+  for (const f of readdirSync(new URL("roles/", dir))) {
+    const r = parseRole(f.replace(/\.md$/, ""), readFileSync(new URL(`roles/${f}`, dir), "utf8"));
+    roles[r.name] = r;
+  }
+  expect(check(w, roles)).toEqual([]);
+});
+
+test("a missing role is reported", () => {
+  const ps = check(flow({ a: ["ghost", { ok: "closed_completed" }] }));
+  expect(ps).toEqual([expect.stringMatching(/^steps\.a\.role:.*ghost/)]);
+});
+
+test("a step that can't reach an end is reported", () => {
+  const ps = check(flow({
+    a: ["dev", { go: "b", stop: "closed_completed" }],
+    b: ["dev", { go: "c" }],
+    c: ["dev", { go: "b:2" }],
+  }));
+  expect(ps.filter((p) => p.startsWith("steps.b:"))).toHaveLength(1);
+  expect(ps.filter((p) => p.startsWith("steps.c:"))).toHaveLength(1);
+  expect(ps.some((p) => p.startsWith("steps.a:"))).toBe(false);
+});
+
+test("a loop of two agent steps without max_rounds names both steps", () => {
+  const w = flow({
+    a: ["dev", { go: "b", stop: "closed_completed" }],
+    b: ["rev", { back: "a" }],
+  });
+  const ps = check(w);
+  expect(ps).toHaveLength(1);
+  expect(ps[0]).toMatch(/a -> b -> a/);
+});
+
+test("max_rounds on one result of the loop makes it pass", () => {
+  expect(check(flow({
+    a: ["dev", { go: "b", stop: "closed_completed" }],
+    b: ["rev", { back: "a:3" }],
+  }))).toEqual([]);
+});
+
+test("the same loop through a person's step passes", () => {
+  expect(check(flow({
+    a: ["dev", { go: "b", stop: "closed_not_planned" }],
+    b: ["boss", { back: "a", merge: "closed_completed" }],
+  }))).toEqual([]);
+});
+
+test("a self loop of an agent step is reported", () => {
+  const ps = check(flow({ a: ["dev", { again: "a", stop: "closed_completed" }] }));
+  expect(ps).toEqual([expect.stringMatching(/a -> a/)]);
+});
+
+test("each cycle is reported once", () => {
+  const ps = check(flow({
+    a: ["dev", { x: "b", y: "c", stop: "closed_completed" }],
+    b: ["dev", { x: "a" }],
+    c: ["dev", { x: "a" }],
+  }));
+  expect(ps).toHaveLength(2);
+});
+
+test("a person's step with two results to closed_completed is reported", () => {
+  const ps = check(flow({ a: ["boss", { m1: "closed_completed", m2: "closed_completed" }] }));
+  expect(ps).toEqual([expect.stringMatching(/^steps\.a\.results:.*m1, m2/)]);
+});
+
+test("a person's step with a merge and two results that lead back is reported", () => {
+  const ps = check(flow({
+    a: ["dev", { go: "b:2" }],
+    b: ["boss", { merge: "closed_completed", back1: "a", back2: "b" }],
+  }));
+  expect(ps).toEqual([expect.stringMatching(/^steps\.b\.results:.*back1, back2/)]);
+});
+
+test("a person's step without a merge may have several results that lead back", () => {
+  expect(check(flow({
+    a: ["dev", { go: "b:2", stop: "closed_not_planned" }],
+    b: ["boss", { back1: "a", back2: "b", no: "closed_not_planned" }],
+  }))).toEqual([]);
+});
+
+test("a missing role counts as an agent step", () => {
+  const ps = check(flow({
+    a: ["ghost", { go: "b", stop: "closed_completed" }],
+    b: ["ghost", { back: "a" }],
+  }));
+  expect(ps).toHaveLength(3);
+  expect(ps.some((p) => /a -> b -> a/.test(p))).toBe(true);
+});
+
+test("problems under several rules appear in one error", () => {
+  const w = flow({
+    a: ["ghost", { go: "b", stop: "closed_completed" }],
+    b: ["dev", { back: "a" }],
+    c: ["boss", { m1: "closed_completed", m2: "closed_completed" }],
+    d: ["dev", { go: "e" }],
+    e: ["dev", { go: "d" }],
+  });
+  let err: unknown;
+  try {
+    checkWorkflow(w, roleSet());
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(WorkflowFileError);
+  const ps = (err as WorkflowFileError).problems;
+  expect(ps.some((p) => p.startsWith("steps.a.role:"))).toBe(true);
+  expect(ps.some((p) => /a -> b -> a/.test(p))).toBe(true);
+  expect(ps.some((p) => p.startsWith("steps.c.results:"))).toBe(true);
+  expect(ps.some((p) => p.startsWith("steps.d:"))).toBe(true);
+  expect(ps.some((p) => /d -> e -> d/.test(p))).toBe(true);
 });

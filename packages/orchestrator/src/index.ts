@@ -20,3 +20,5 @@ export { nextState } from "./transition.js";
 export type { Transition, TransitionInput } from "./transition.js";
 export { assessIssue, NOT_ACCEPTED_PREFIX } from "./assess.js";
 export type { IssueComment, AssessContext, AssessAction, Assessment } from "./assess.js";
+export { createGitHubClient } from "./github.js";
+export type { GitHubClient, GitHubComment, GitHubClientOptions } from "./github.js";

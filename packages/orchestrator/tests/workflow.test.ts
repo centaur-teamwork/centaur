@@ -184,3 +184,38 @@ steps:
   }
   expect(ps.length).toBeGreaterThanOrEqual(10);
 });
+
+const wf = (steps: string, start = "a") => `version: 1\nstart: ${start}\nsteps:\n${steps}`;
+const step = (n: string, next = "closed_completed") =>
+  `  ${n}:\n    role: dev\n    results:\n      go:\n        next: ${next}\n        description: Go.\n`;
+
+test("a step named __proto__ is kept as an own entry, in file order", () => {
+  const w = parseWorkflow(wf(step("a", "__proto__") + step("__proto__"), "__proto__"));
+  expect(Object.keys(w.steps)).toEqual(["a", "__proto__"]);
+  expect(w.start).toBe("__proto__");
+  expect(w.steps["a"]!.results["go"]!.next).toBe("__proto__");
+});
+
+test("a result named __proto__ is kept", () => {
+  const w = parseWorkflow(wf("  a:\n    role: dev\n    results:\n      __proto__:\n        next: closed_completed\n        description: Go.\n"));
+  expect(Object.keys(w.steps["a"]!.results)).toEqual(["__proto__"]);
+});
+
+test("keys that YAML would merge are reported", () => {
+  const text = wf(step("a") + `  true:\n    role: dev\n    results:\n      go:\n        next: a\n        description: Go.\n  "true":\n    role: dev\n    results:\n      go:\n        next: closed_completed\n        description: Go.\n`);
+  expect(() => parseWorkflow(text)).toThrow(/more than once/);
+});
+
+test("odd values in several fields give a WorkflowFileError naming all of them", () => {
+  let err: unknown;
+  try {
+    parseWorkflow("version: &bad [*bad]\nstart: missing\nsteps: {}\n");
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(WorkflowFileError);
+  const msg = (err as Error).message;
+  expect(msg).toMatch(/version/);
+  expect(msg).toMatch(/start/);
+  expect(msg).toMatch(/steps/);
+});

@@ -1,4 +1,5 @@
-import { parse } from "yaml";
+import { isScalar, parseDocument, visit } from "yaml";
+import { show } from "./show.js";
 
 export interface WorkflowResult {
   next: string;
@@ -77,11 +78,26 @@ export function parseWorkflow(text: string): Workflow {
 
   let data: unknown;
   try {
-    data = parse(text);
+    const doc = parseDocument(text);
+    if (doc.errors.length > 0) throw doc.errors[0];
+    visit(doc, {
+      Map(_k, map) {
+        const seen = new Set<string>();
+        for (const item of map.items) {
+          if (!isScalar(item.key)) continue;
+          const k = String(item.key.value);
+          if (seen.has(k)) problems.push(`file: the key "${k}" appears more than once in a mapping (YAML reads keys such as true and "true" as the same name)`);
+          seen.add(k);
+        }
+      },
+    });
+    data = doc.toJS();
   } catch (e) {
+    problems.length = 0;
     problems.push(`file: not valid YAML (${(e as Error).message.split("\n")[0]})`);
     return fail();
   }
+  if (problems.length > 0) return fail();
   if (!isObj(data)) {
     problems.push("file: must be a YAML mapping of fields");
     return fail();
@@ -89,7 +105,7 @@ export function parseWorkflow(text: string): Workflow {
 
   unknownFields(data, TOP_FIELDS, "", problems);
   if (data["version"] !== 1) {
-    problems.push(`version: must be 1 (got ${JSON.stringify(data["version"])})`);
+    problems.push(`version: must be 1 (got ${show(data["version"])})`);
   }
 
   const steps: Record<string, WorkflowStep> = {};
@@ -108,7 +124,7 @@ export function parseWorkflow(text: string): Workflow {
   if (!("start" in data) || start === null || start === undefined) {
     problems.push("start: required, the name of a step");
   } else if (typeof start !== "string" || !stepNames.includes(start)) {
-    problems.push(`start: must be one of the steps (got ${JSON.stringify(start)})`);
+    problems.push(`start: must be one of the steps (got ${show(start)})`);
   }
 
   for (const stepName of stepNames) {
@@ -126,7 +142,7 @@ export function parseWorkflow(text: string): Workflow {
     else if (typeof step["role"] !== "string" || step["role"].trim() === "") {
       problems.push(`${sf}.role: must be a non-empty text`);
     } else if (!ROLE_NAME.test(step["role"])) {
-      problems.push(`${sf}.role: a role name may only use lowercase letters, digits and - (got ${JSON.stringify(step["role"])})`);
+      problems.push(`${sf}.role: a role name may only use lowercase letters, digits and - (got ${show(step["role"])})`);
     } else role = step["role"];
 
     const results: Record<string, WorkflowResult> = {};
@@ -155,7 +171,7 @@ export function parseWorkflow(text: string): Workflow {
           !(stepNames.includes(res["next"]) || END_STEPS.includes(res["next"]))
         ) {
           problems.push(
-            `${rf}.next: must be one of the steps, closed_completed or closed_not_planned (got ${JSON.stringify(res["next"])})`,
+            `${rf}.next: must be one of the steps, closed_completed or closed_not_planned (got ${show(res["next"])})`,
           );
         } else next = res["next"];
 
@@ -172,18 +188,18 @@ export function parseWorkflow(text: string): Workflow {
           if (typeof v === "number" && Number.isInteger(v) && v >= 1) maxRounds = v;
           else {
             maxOk = false;
-            problems.push(`${rf}.max_rounds: must be a whole number of 1 or more (got ${JSON.stringify(v)})`);
+            problems.push(`${rf}.max_rounds: must be a whole number of 1 or more (got ${show(v)})`);
           }
         }
 
         if (next !== undefined && description !== undefined && maxOk) {
           const r: WorkflowResult = { next, description };
           if (maxRounds !== undefined) r.max_rounds = maxRounds;
-          results[resName] = r;
+          Object.defineProperty(results, resName, { value: r, enumerable: true, writable: true, configurable: true });
         }
       }
     }
-    if (role !== undefined) steps[stepName] = { role, results };
+    if (role !== undefined) Object.defineProperty(steps, stepName, { value: { role, results }, enumerable: true, writable: true, configurable: true });
   }
 
   if (problems.length > 0) return fail();

@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { show } from "./show.js";
 
 export type Access = "comment" | "review" | "code";
 
@@ -87,7 +88,7 @@ function findTitle(body: string): string | undefined {
 
 function checkDuration(value: unknown, field: string, problems: string[]): string | undefined {
   if (typeof value === "string" && DURATION.test(value)) return value;
-  problems.push(`${field}: must be a whole number followed by m, h or d, like 45m (got ${JSON.stringify(value)})`);
+  problems.push(`${field}: must be a whole number followed by m, h or d, like 45m (got ${show(value)})`);
   return undefined;
 }
 
@@ -140,12 +141,12 @@ export function parseRole(name: string, text: string): Role {
   if (title === undefined) problems.push(noTitle);
 
   if (data["name"] !== name) {
-    problems.push(`name: must be ${JSON.stringify(name)}, the file name without .md (got ${JSON.stringify(data["name"])})`);
+    problems.push(`name: must be ${show(name)}, the file name without .md (got ${show(data["name"])})`);
   }
 
   const kind = data["kind"];
   if (kind !== "ai" && kind !== "human") {
-    problems.push(`kind: must be "ai" or "human" (got ${JSON.stringify(kind)})`);
+    problems.push(`kind: must be "ai" or "human" (got ${show(kind)})`);
     unknownFields(data, [...COMMON, ...AGENT_ONLY, ...PERSON_ONLY], "", problems);
     return fail();
   }
@@ -196,7 +197,7 @@ export function parseRole(name: string, text: string): Role {
     if (!("thinking" in m)) problems.push("model.thinking: required for an agent");
     else thinking = checkString(m["thinking"], "model.thinking", problems);
     if (def !== undefined && allowed !== undefined && !allowed.includes(def)) {
-      problems.push(`model.allowed: must include model.default (${JSON.stringify(def)})`);
+      problems.push(`model.allowed: must include model.default (${show(def)})`);
     }
     if (def !== undefined && allowed !== undefined && thinking !== undefined) {
       model = { default: def, allowed, thinking };
@@ -216,12 +217,12 @@ export function parseRole(name: string, text: string): Role {
       if ("spend_usd" in l) {
         const v = l["spend_usd"];
         if (typeof v === "number" && Number.isFinite(v) && v > 0) limits.spend_usd = v;
-        else problems.push(`limits.spend_usd: must be a number above 0 (got ${JSON.stringify(v)})`);
+        else problems.push(`limits.spend_usd: must be a number above 0 (got ${show(v)})`);
       }
       if ("questions" in l) {
         const v = l["questions"];
         if (typeof v === "number" && Number.isInteger(v) && v >= 0) limits.questions = v;
-        else problems.push(`limits.questions: must be a whole number of 0 or more (got ${JSON.stringify(v)})`);
+        else problems.push(`limits.questions: must be a whole number of 0 or more (got ${show(v)})`);
       }
     }
   }
@@ -229,7 +230,7 @@ export function parseRole(name: string, text: string): Role {
   let access: Access | undefined;
   if (!("access" in data)) problems.push("access: required for an agent");
   else if (typeof data["access"] === "string" && ACCESS.includes(data["access"])) access = data["access"] as Access;
-  else problems.push(`access: must be "comment", "review" or "code" (got ${JSON.stringify(data["access"])})`);
+  else problems.push(`access: must be "comment", "review" or "code" (got ${show(data["access"])})`);
 
   if (problems.length > 0 || model === undefined || access === undefined) return fail();
   return { name, kind, icon: "🤖", title: title!, instructions, model, limits, access };

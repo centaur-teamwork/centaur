@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   jobCode, parseRole, parseWorkflow, readHandoffState, readSignedHandoff, runPass, signHandoff, writeHandoff,
 } from "../src/index.js";
-import type { PullRequestInfo, Permission, GitHubClient, GitHubComment, HandoffState, PassContext } from "../src/index.js";
+import type { ChecksResult, PullRequestInfo, Permission, GitHubClient, GitHubComment, HandoffState, PassContext } from "../src/index.js";
 
 const T = new URL("../../../templates/", import.meta.url);
 const workflow = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8"));
@@ -19,7 +19,8 @@ const issue = 37;
 const BOT = "centaur-teamwork-agent[bot]";
 const ORCH = "centaur-teamwork-orchestrator[bot]";
 const people = { "product-owner": ["alice"], maintainer: ["maya"] };
-const ctx: PassContext = { key, repository: repo, workflow, roles, people, orchestratorLogin: ORCH, agentLogin: BOT };
+const T0 = "2026-01-01T00:00:00Z";
+const ctx: PassContext = { key, repository: repo, workflow, roles, people, orchestratorLogin: ORCH, agentLogin: BOT, checks: { maxWait: "6h", maxRounds: 3 } };
 
 function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", labels: string[] = [], perms: Record<string, string> = {}) {
   const comments = [...initial];
@@ -32,7 +33,7 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
     async listComments() { return comments.map((c) => ({ ...c })); },
     async postComment(_i: number, body: string) {
       const id = f.nextId++;
-      comments.push({ id, url: `u${id}`, author: ORCH, isApp: true, body });
+      comments.push({ id, url: `u${id}`, author: ORCH, isApp: true, createdAt: T0, body });
       return { id, url: `u${id}` };
     },
     async editComment(id: number, body: string) { comments.find((c) => c.id === id)!.body = body; },
@@ -41,7 +42,9 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
     async getPermission(login: string) { return (perms[login] ?? "none") as Permission; },
     async closeIssue(_i: number, r: string) { f.closed = r; f.state = "closed"; },
     async findPullRequest(branch: string) { f.branches.push(branch); return f.pr; },
-    async getChecks() { return "none" as const; },
+    checks: "none" as ChecksResult,
+    checkReads: 0,
+    async getChecks() { f.checkReads++; return f.checks; },
   };
   return f satisfies GitHubClient & object;
 }
@@ -51,12 +54,13 @@ const handoffBody = (state: HandoffState) => {
   const text = writeHandoff({ state, workflow, role, people: people[workflow.steps[state.step]!.role as keyof typeof people] ?? [] });
   return signHandoff(key, repo, issue, text);
 };
-const handoff = (id: number, state: HandoffState): GitHubComment => ({ id, url: `u${id}`, author: ORCH, isApp: true, body: handoffBody(state) });
+const handoff = (id: number, state: HandoffState): GitHubComment => ({ id, url: `u${id}`, author: ORCH, isApp: true, createdAt: T0, body: handoffBody(state) });
 const agent = (id: number, title: string, step: string, result: string, code: string, author = BOT): GitHubComment => ({
-  id, url: `u${id}`, author, isApp: true,
+  id, url: `u${id}`, author, isApp: true, createdAt: T0,
   body: `🤖 ${title} · ${step}\n\n${result}\n\nDone.\n\n<!-- centaur-job: ${code} -->`,
 });
-const human = (id: number, author: string, body: string): GitHubComment => ({ id, url: `u${id}`, author, isApp: false, body });
+const human = (id: number, author: string, body: string): GitHubComment => ({ id, url: `u${id}`, author, isApp: false, createdAt: T0, body });
+const human_ = human;
 const code = (id: number) => jobCode(key, repo, issue, id);
 
 describe("runPass", () => {
@@ -201,6 +205,158 @@ describe("runPass", () => {
     });
   });
 
+  describe("checks", () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    const pr = (head = B, state: PullRequestInfo["state"] = "open"): PullRequestInfo => ({ number: 5, state, head, headAuthor: BOT });
+    const at = (iso: string): PassContext => ({ ...ctx, now: () => new Date(iso) });
+    const buildDone = (state: Partial<HandoffState> = {}) => [
+      handoff(10, { step: "build", round: 1, last_push: "build", head: A, ...state }),
+      agent(11, "Developer", "build", "/pr_ready", code(10)),
+    ];
+    const stateOf = (body: string) => readHandoffState(readSignedHandoff(key, repo, issue, body)!, workflow)!;
+
+    test("pending: waits, posts nothing, reports checks_pending", async () => {
+      const c = fake(buildDone());
+      c.pr = pr();
+      c.checks = "pending";
+      expect(await runPass(c, at("2026-01-01T05:59:00Z"), issue)).toMatchObject({ outcome: "checks_pending" });
+      expect(await runPass(c, at("2026-01-01T06:00:00Z"), issue)).toMatchObject({ outcome: "checks_pending" });
+      expect(c.comments).toHaveLength(2);
+      expect(c.labels).toEqual([]);
+    });
+
+    test("pending past max_wait: pauses once with one comment", async () => {
+      const c = fake(buildDone());
+      c.pr = pr();
+      c.checks = "pending";
+      expect(await runPass(c, at("2026-01-01T06:00:01Z"), issue)).toMatchObject({ outcome: "checks_timeout" });
+      expect(c.labels).toEqual(["centaur:paused"]);
+      expect(c.comments).toHaveLength(3);
+      expect(c.comments[2]!.body).toContain("didn't finish");
+      expect(c.comments[2]!.body).toContain("<!-- centaur-checks-stop: 11 -->");
+      c.labels = []; // a person removed the label without a new result: no second comment
+      expect(await runPass(c, at("2026-01-02T00:00:00Z"), issue)).toMatchObject({ outcome: "checks_timeout" });
+      expect(c.comments).toHaveLength(3);
+    });
+
+    test("passed or none: the next handoff is posted as before", async () => {
+      for (const result of ["passed", "none"] as const) {
+        const c = fake(buildDone());
+        c.pr = pr();
+        c.checks = result;
+        expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+        expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "agent_review", head: B });
+        expect(stateOf(c.comments.at(-1)!.body).checks_failures).toBeUndefined();
+      }
+    });
+
+    test("failed: sends the work back to last_push with checks_failed and checks_failures 1", async () => {
+      const c = fake(buildDone());
+      c.pr = pr(B);
+      c.checks = "failed";
+      const r = await runPass(c, ctx, issue);
+      expect(r).toMatchObject({ outcome: "checks_failed", commentId: 1000 });
+      const body = c.comments.at(-1)!.body;
+      expect(stateOf(body)).toEqual({
+        step: "build", round: 1, result_url: "u11", result: "checks_failed", last_push: "build", head: B, previous: 10, checks_failures: 1,
+      });
+      expect(body).toContain("Accepted: [/checks_failed](u11)\nChecks failed on #5 at commit bbbbbbb.");
+      expect(c.checks).toBe("failed");
+    });
+
+    test("failed in a later step: goes back to the step that last pushed, in the current round", async () => {
+      const c = fake([
+        handoff(10, { step: "agent_review", round: 2, last_push: "build", head: A }),
+        agent(11, "Reviewer", "agent_review", "/review_passed", code(10)),
+      ]);
+      c.pr = pr(A);
+      c.checks = "failed";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
+      expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "build", round: 2, last_push: "build", checks_failures: 1 });
+    });
+
+    test("failures in a row count up; the 4th with max_rounds 3 pauses once", async () => {
+      const c = fake(buildDone({ result: "checks_failed", result_url: "u1", checks_failures: 2 }));
+      c.pr = pr(B);
+      c.checks = "failed";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
+      expect(stateOf(c.comments.at(-1)!.body).checks_failures).toBe(3);
+
+      const d = fake(buildDone({ result: "checks_failed", result_url: "u1", checks_failures: 3 }));
+      d.pr = pr(B);
+      d.checks = "failed";
+      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
+      expect(d.labels).toEqual(["centaur:paused"]);
+      expect(d.comments).toHaveLength(3);
+      expect(d.comments[2]!.body).toContain("failed 3 times in a row");
+      expect(d.comments[2]!.body).toContain("<!-- centaur-checks-stop: 11 -->");
+      d.labels = [];
+      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
+      expect(d.comments).toHaveLength(3);
+    });
+
+    test("any other handoff leaves checks_failures out", async () => {
+      const c = fake(buildDone({ result: "checks_failed", result_url: "u1", checks_failures: 2 }));
+      c.pr = pr(B);
+      c.checks = "passed";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+      expect(stateOf(c.comments.at(-1)!.body).checks_failures).toBeUndefined();
+    });
+
+    test("failed without last_push: pauses once with a comment", async () => {
+      const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+      c.pr = { ...pr(A), headAuthor: "maya" }; // not pushed by the agent
+      c.checks = "failed";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "paused" });
+      expect(c.labels).toEqual(["centaur:paused"]);
+      expect(c.comments).toHaveLength(3);
+      expect(c.comments[2]!.body).toContain("no agent step has pushed");
+      c.labels = [];
+      await runPass(c, ctx, issue);
+      expect(c.comments).toHaveLength(3);
+    });
+
+    test("an agent push in this very step counts as last_push", async () => {
+      const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+      c.pr = pr(B);
+      c.checks = "failed";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
+      expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "build", last_push: "build" });
+    });
+
+    test("checks apply before closing, too", async () => {
+      const wf = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8").replace(/next: agent_review/, "next: closed_completed"));
+      const c = fake(buildDone());
+      c.pr = pr();
+      c.checks = "pending";
+      expect(await runPass(c, { ...at("2026-01-01T01:00:00Z"), workflow: wf }, issue)).toMatchObject({ outcome: "checks_pending" });
+      expect(c.closed).toBeUndefined();
+      c.checks = "passed";
+      expect(await runPass(c, { ...at("2026-01-01T01:00:00Z"), workflow: wf }, issue)).toMatchObject({ outcome: "closed" });
+    });
+
+    test("closed or merged PR, no PR, person step: checks aren't read", async () => {
+      for (const state of ["closed", "merged"] as const) {
+        const c = fake(buildDone());
+        c.pr = pr(B, state);
+        c.checks = "failed";
+        expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+        expect(c.checkReads).toBe(0);
+      }
+      const none = fake(buildDone());
+      none.checks = "failed";
+      expect(await runPass(none, ctx, issue)).toMatchObject({ outcome: "handoff" });
+      expect(none.checkReads).toBe(0);
+
+      const human = fake([handoff(10, { step: "maintainer_review", round: 1, last_push: "build", head: A }), { ...human_(11, "maya", "/pr_merged") }]);
+      human.pr = pr(B);
+      human.checks = "failed";
+      expect(await runPass(human, ctx, issue)).toMatchObject({ outcome: "closed" });
+      expect(human.checkReads).toBe(0);
+    });
+  });
+
   describe("chain", () => {
     test("three handoffs in a row form a chain", async () => {
       const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
@@ -271,7 +427,7 @@ describe("runPass", () => {
         human(13, "stranger", "hi"),
         { ...human(14, "other[bot]", "bot answer"), isApp: true },
         human(15, "maya", "/pr_ready"),
-        { id: 16, url: "u16", author: "", isApp: false, body: "ghost" },
+        { id: 16, url: "u16", author: "", isApp: false, createdAt: T0, body: "ghost" },
       ];
       const c = fake(comments, "open", ["centaur:need-input"], { ...perms, "other[bot]": "write" });
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "need_input_waiting" });

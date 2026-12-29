@@ -125,7 +125,16 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
     if (parsed.values["dry-run"] === true) client = dryRun(client, io.stdout);
     const report = await runPass(
       client,
-      { key, repository: repo, workflow, roles, people: settings.people, orchestratorLogin: orchestratorLogin!, agentLogin: agentLogin! },
+      {
+        key,
+        repository: repo,
+        workflow,
+        roles,
+        people: settings.people,
+        orchestratorLogin: orchestratorLogin!,
+        agentLogin: agentLogin!,
+        checks: { maxWait: settings.checks.max_wait, maxRounds: settings.checks.max_rounds },
+      },
       issue,
     );
     io.stdout(JSON.stringify(report));

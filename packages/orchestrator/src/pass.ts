@@ -1,6 +1,7 @@
 import { assessIssue } from "./assess.js";
 import type { AssessContext, IssueComment } from "./assess.js";
-import type { GitHubClient } from "./github.js";
+import { durationMs } from "./duration.js";
+import type { GitHubClient, PullRequestInfo } from "./github.js";
 import { signHandoff } from "./handoff-signature.js";
 import { writeHandoff } from "./handoff.js";
 import type { HandoffState } from "./handoff.js";
@@ -30,6 +31,10 @@ export interface PassContext {
   orchestratorLogin: string;
   /** Login of the agent App, for example `centaur-teamwork-agent[bot]`. */
   agentLogin: string;
+  /** From `checks` in centaur.yaml: how long to wait for checks, and how many failures in a row to send back. */
+  checks: { maxWait: string; maxRounds: number };
+  /** The clock; defaults to the real one. For tests. */
+  now?: () => Date;
 }
 
 export type Outcome =
@@ -39,6 +44,10 @@ export type Outcome =
   | { outcome: "handoff"; commentId: number }
   | { outcome: "closed"; reason: "completed" | "not_planned" }
   | { outcome: "limit_reached" }
+  | { outcome: "checks_pending" }
+  | { outcome: "checks_timeout" }
+  | { outcome: "checks_limit" }
+  | { outcome: "checks_failed"; commentId: number }
   | { outcome: "need_input_asked" }
   | { outcome: "need_input_waiting" }
   | { outcome: "need_input_answered"; commentId: number };
@@ -55,19 +64,20 @@ export type PassReport = PassBase & Outcome;
 const WRITE_PERMISSIONS: readonly string[] = ["write", "maintain", "admin"];
 
 const brokenLine = "<!-- centaur-broken-chain -->";
+const checksStopLine = (id: number) => `<!-- centaur-checks-stop: ${id} -->`;
 const replyLine = (id: number) => `<!-- centaur-reply: ${id} -->`;
 
 /** The issue's pull request head, and the step to note as `last_push` (the current one if an agent moved the head). */
-async function trackHead(client: GitHubClient, context: PassContext, issue: number, state: HandoffState): Promise<{ head?: string; lastPush?: string }> {
+async function trackHead(client: GitHubClient, context: PassContext, issue: number, state: HandoffState): Promise<{ head?: string; lastPush?: string; pr?: PullRequestInfo }> {
   const pr = await client.findPullRequest(`centaur/issue-${issue}`);
   if (pr === undefined) return {};
   const roleName = context.workflow.steps[state.step]!.role;
   const played = Object.hasOwn(context.roles, roleName) ? context.roles[roleName]!.kind : undefined;
   const moved = pr.head !== state.head;
   if (played === "ai" && moved && pr.headAuthor !== "" && pr.headAuthor.toLowerCase() === context.agentLogin.toLowerCase()) {
-    return { head: pr.head, lastPush: state.step };
+    return { head: pr.head, lastPush: state.step, pr };
   }
-  return { head: pr.head };
+  return { head: pr.head, pr };
 }
 
 /** One pass over an issue: reads it, decides where it stands, and acts once. Safe to run again. */
@@ -176,6 +186,14 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     return done({ outcome: "built_in", result: accepted.name, commentId: accepted.commentId });
   }
 
+  /** Pauses the issue and posts \`text\` once for this accepted result. */
+  const stop = async (text: string): Promise<void> => {
+    await client.addLabel(issue, PAUSED_LABEL);
+    const line = checksStopLine(accepted.commentId);
+    if (comments.some((c) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === line))) return;
+    await client.postComment(issue, `🧭 Centaur · paused\n\n${text}\n\n${line}`);
+  };
+
   const transition = nextState({
     workflow: context.workflow,
     roles: context.roles,
@@ -183,11 +201,6 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     result: { name: accepted.name, url: accepted.url },
   });
 
-  if (transition.kind === "closed") {
-    const reason = transition.outcome === "closed_completed" ? "completed" : "not_planned";
-    await client.closeIssue(issue, reason);
-    return done({ outcome: "closed", reason });
-  }
   if (transition.kind === "limit_reached") {
     await client.addLabel(issue, PAUSED_LABEL);
     await client.postComment(
@@ -197,7 +210,59 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     return done({ outcome: "limit_reached" });
   }
 
-  const tracked = await trackHead(client, context, issue, assessment.handoff.state);
+  const current = assessment.handoff.state;
+  const tracked = await trackHead(client, context, issue, current);
+  const currentRole = Object.hasOwn(context.roles, context.workflow.steps[current.step]!.role)
+    ? context.roles[context.workflow.steps[current.step]!.role]!
+    : undefined;
+  const pr = currentRole?.kind === "ai" ? tracked.pr : undefined;
+  let failedChecks: { pr: number; head: string } | undefined;
+  if (pr !== undefined && pr.state === "open") {
+    const result = await client.getChecks(pr.head);
+    if (result === "pending") {
+      const created = comments.find((c) => c.id === accepted.commentId)!.createdAt;
+      const now = (context.now ?? (() => new Date()))().getTime();
+      if (now - new Date(created).getTime() <= durationMs(context.checks.maxWait)) return done({ outcome: "checks_pending" });
+      await stop(`The checks didn't finish within \`checks.max_wait\` (${context.checks.maxWait}) after \`/${accepted.name}\`. The issue is paused; a person decides what happens next.`);
+      return done({ outcome: "checks_timeout" });
+    }
+    if (result === "failed") {
+      const failures = (current.checks_failures ?? 0) + 1;
+      const lastPush = tracked.lastPush ?? current.last_push;
+      if (failures > context.checks.maxRounds) {
+        await stop(`The checks failed ${context.checks.maxRounds} times in a row. The issue is paused; a person decides what happens next.`);
+        return done({ outcome: "checks_limit" });
+      }
+      if (lastPush === undefined) {
+        await stop(`The checks failed on #${pr.number}, but no agent step has pushed to the pull request, so there is no step to send it back to. The issue is paused; a person must look at it.`);
+        return done({ outcome: "paused" });
+      }
+      const state: HandoffState = {
+        step: lastPush,
+        round: current.round,
+        result_url: accepted.url,
+        result: "checks_failed",
+        last_push: lastPush,
+        head: pr.head,
+        previous: assessment.handoff.commentId,
+        checks_failures: failures,
+      };
+      failedChecks = { pr: pr.number, head: pr.head };
+      const roleName = context.workflow.steps[lastPush]!.role;
+      if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(lastPush)}.`);
+      const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
+      const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, checks: failedChecks });
+      const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+      return done({ outcome: "checks_failed", commentId: posted.id });
+    }
+  }
+
+  if (transition.kind === "closed") {
+    const reason = transition.outcome === "closed_completed" ? "completed" : "not_planned";
+    await client.closeIssue(issue, reason);
+    return done({ outcome: "closed", reason });
+  }
+
   const state: HandoffState = { ...transition.state, previous: assessment.handoff.commentId };
   if (tracked.lastPush !== undefined) state.last_push = tracked.lastPush;
   if (tracked.head !== undefined) state.head = tracked.head;

@@ -19,6 +19,8 @@ export interface HandoffState {
   answer_url?: string;
   /** Comment ID of the handoff this one follows; none on the first handoff of the issue. */
   previous?: number;
+  /** How many `checks_failed` handoffs in a row led to this one; none otherwise. */
+  checks_failures?: number;
 }
 
 export interface HandoffInput {
@@ -28,6 +30,8 @@ export interface HandoffInput {
   role: Role;
   /** GitHub usernames playing a person's role. Ignored for an agent's role. */
   people?: readonly string[];
+  /** The pull request whose checks failed; adds the `Checks failed` line. */
+  checks?: { pr: number; head: string };
 }
 
 const STATE_LINE = /^<!-- centaur-state: (.*) -->$/;
@@ -46,6 +50,18 @@ export function writeHandoff(input: HandoffInput): string {
   if (state.head !== undefined && !/^[0-9a-f]{40}$/.test(state.head)) {
     throw new Error(`The head must be 40 lowercase hex characters, not ${show(state.head)}.`);
   }
+  if (state.checks_failures !== undefined && !(Number.isSafeInteger(state.checks_failures) && state.checks_failures >= 1)) {
+    throw new Error(`The checks failures must be a whole number of 1 or more, not ${show(state.checks_failures)}.`);
+  }
+  if (input.checks !== undefined) {
+    if (state.result_url === undefined) throw new Error("A checks line needs the result URL.");
+    if (!Number.isSafeInteger(input.checks.pr) || input.checks.pr < 1) {
+      throw new Error(`The pull request must be a number above 0, not ${show(input.checks.pr)}.`);
+    }
+    if (!/^[0-9a-f]{40}$/.test(input.checks.head)) {
+      throw new Error(`The checks head must be 40 lowercase hex characters, not ${show(input.checks.head)}.`);
+    }
+  }
   if (state.result_url !== undefined && !state.result) {
     throw new Error("A result URL needs the result's name.");
   }
@@ -55,6 +71,9 @@ export function writeHandoff(input: HandoffInput): string {
   if (role.kind === "human") {
     const people = input.people ?? [];
     if (people.length > 0) start += ` ${people.map((p) => `@${p}`).join(" ")}`;
+  }
+  if (input.checks !== undefined) {
+    out.splice(out.length - 1, 0, `Checks failed on #${input.checks.pr} at commit ${input.checks.head.slice(0, 7)}.`);
   }
   if (state.answer_url !== undefined) {
     if (state.result_url === undefined) throw new Error("An answer URL needs the result URL.");
@@ -79,6 +98,7 @@ function stateJson(state: HandoffState): Record<string, unknown> {
   if (state.head !== undefined) json.head = state.head;
   if (state.answer_url !== undefined) json.answer_url = state.answer_url;
   if (state.previous !== undefined) json.previous = state.previous;
+  if (state.checks_failures !== undefined) json.checks_failures = state.checks_failures;
   return json;
 }
 
@@ -108,7 +128,11 @@ export function readHandoffState(text: string, workflow: Workflow): HandoffState
   if (o.previous !== undefined && (typeof o.previous !== "number" || !Number.isSafeInteger(o.previous) || o.previous < 1)) {
     return undefined;
   }
+  if (o.checks_failures !== undefined && (typeof o.checks_failures !== "number" || !Number.isSafeInteger(o.checks_failures) || o.checks_failures < 1)) {
+    return undefined;
+  }
   const state: HandoffState = { step: o.step, round: o.round };
+  if (o.checks_failures !== undefined) state.checks_failures = o.checks_failures;
   if (o.previous !== undefined) state.previous = o.previous;
   if (o.result_url !== undefined) state.result_url = o.result_url as string;
   if (o.result !== undefined) state.result = o.result as string;

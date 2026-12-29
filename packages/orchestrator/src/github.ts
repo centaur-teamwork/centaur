@@ -64,6 +64,7 @@ interface RawComment {
   html_url: string;
   user: { login: string; type: string } | null;
   body?: string | null;
+  created_at: string;
 }
 
 interface RawIssue {
@@ -138,6 +139,7 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
             author: c.user?.login ?? "",
             isApp: c.user?.type === "Bot",
             body: c.body ?? "",
+            createdAt: c.created_at,
           });
         }
         url = nextUrl(response.headers.get("link"));

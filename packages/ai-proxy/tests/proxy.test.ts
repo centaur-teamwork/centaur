@@ -3,10 +3,19 @@ import type http from "node:http";
 import { afterEach, describe, expect, test } from "vitest";
 import { loadConfig, type Config } from "../src/config.js";
 import { createProxy } from "../src/server.js";
+import { jobKey } from "../src/job-key.js";
 
 const KEY = "sk-upstream-SECRET";
-const JOB = "pi-job-1";
-const baseEnv = { ALLOWED_MODELS: "claude-a,other-model", UPSTREAM_API_KEY: KEY };
+const SECRET = "0123456789abcdef".repeat(4);
+const FAR = 2_000_000_000;
+const keyFor = (job: string, cents = 100_000, exp = FAR) => jobKey(SECRET, job, cents, exp);
+const JOB = keyFor("pi-job-1");
+const baseEnv = {
+  ALLOWED_MODELS: "claude-a,other-model",
+  MODEL_PRICES: "claude-a=3/15,other-model=1/2",
+  JOB_KEY_SECRET: SECRET,
+  UPSTREAM_API_KEY: KEY,
+};
 
 interface Call {
   url: string;
@@ -100,12 +109,14 @@ describe("routes", () => {
   });
 });
 
-describe("job ID", () => {
+describe("job key", () => {
   test.each([
     ["missing", {}],
-    ["wrong prefix", { "x-api-key": "job-1" }],
-    ["uppercase", { "x-api-key": "pi-ABC" }],
-    ["too long", { "x-api-key": "pi-" + "a".repeat(61) }],
+    ["bare job ID", { "x-api-key": "pi-job-1" }],
+    ["signed with another secret", { "x-api-key": jobKey("ab".repeat(32), "pi-job-1", 100, FAR) }],
+    ["expired", { "x-api-key": keyFor("pi-job-1", 100, 0) }],
+    ["tampered cents", { "x-api-key": JOB.replace(".100000.", ".900000.") }],
+    ["too many dots", { "x-api-key": JOB + ".x" }],
     ["bad bearer", { authorization: "Bearer nope" }],
   ])("%s gets 401", async (_n, headers) => {
     const { base, calls } = await start();
@@ -115,11 +126,20 @@ describe("job ID", () => {
     expect(calls).toHaveLength(0);
   });
 
+  test("a key expires when the clock passes its expiry", async () => {
+    const clock = { t: 0 };
+    const { base } = await start({}, undefined, clock);
+    const headers = { "x-api-key": keyFor("pi-job-1", 100, 10) };
+    expect((await post(base, "/v1/messages", msg(), headers)).status).toBe(200);
+    clock.t = 10_000;
+    expect((await post(base, "/v1/messages", msg(), headers)).status).toBe(401);
+  });
+
   test("accepted in x-api-key and in Bearer", async () => {
     const { base } = await start();
     expect((await post(base, "/v1/messages", msg(), { "x-api-key": JOB })).status).toBe(200);
     expect((await post(base, "/v1/messages", msg(), { authorization: `Bearer ${JOB}` })).status).toBe(200);
-    expect((await post(base, "/v1/messages", msg(), { "x-api-key": "pi-" + "a".repeat(60) })).status).toBe(200);
+    expect((await post(base, "/v1/messages", msg(), { "x-api-key": keyFor("pi-" + "a".repeat(60)) })).status).toBe(200);
   });
 });
 
@@ -144,7 +164,7 @@ describe("limits", () => {
     expect((await post(base, "/v1/messages", msg())).status).toBe(200);
     expect((await post(base, "/v1/messages", msg())).status).toBe(429);
     expect(calls).toHaveLength(2);
-    expect((await post(base, "/v1/messages", msg(), { "x-api-key": "pi-other" })).status).toBe(200);
+    expect((await post(base, "/v1/messages", msg(), { "x-api-key": keyFor("pi-other") })).status).toBe(200);
   });
 
   test("hourly token budget across jobs, window slides", async () => {
@@ -156,11 +176,11 @@ describe("limits", () => {
     );
     expect((await post(base, "/v1/messages", msg())).status).toBe(200);
     clock.t = 3_599_000;
-    const r = await post(base, "/v1/messages", msg(), { "x-api-key": "pi-two" });
+    const r = await post(base, "/v1/messages", msg(), { "x-api-key": keyFor("pi-two") });
     expect(r.status).toBe(429);
     expect(((await r.json()) as any).error.type).toBe("rate_limit_error");
     clock.t = 3_601_000;
-    expect((await post(base, "/v1/messages", msg(), { "x-api-key": "pi-two" })).status).toBe(200);
+    expect((await post(base, "/v1/messages", msg(), { "x-api-key": keyFor("pi-two") })).status).toBe(200);
   });
 
   test("max_tokens capped, and set to cap when missing or 0", async () => {
@@ -469,10 +489,10 @@ describe("logging", () => {
     const l = JSON.parse(logs[0]!);
     expect(Object.keys(l)).toEqual(
       expect.arrayContaining([
-        "job", "model", "upstreamModel", "path", "status", "stream", "inputTokens", "outputTokens", "jobRequests", "hourlyTokens", "ms",
+        "job", "model", "upstreamModel", "path", "status", "stream", "inputTokens", "outputTokens", "jobRequests", "jobSpendUsd", "jobSpendLimitUsd", "hourlyTokens", "ms",
       ]),
     );
-    expect(l).toMatchObject({ job: JOB, model: "claude-a", upstreamModel: "up-a", path: "/v1/messages", status: 200 });
+    expect(l).toMatchObject({ job: "pi-job-1", model: "claude-a", upstreamModel: "up-a", path: "/v1/messages", status: 200 });
     expect(l.requestBody).toBeUndefined();
   });
 
@@ -484,5 +504,73 @@ describe("logging", () => {
     expect(logs.join("\n")).not.toContain(KEY);
     if (lb === "true") expect(JSON.parse(logs[0]!).requestBody).toContain("hi");
     else expect(JSON.parse(logs[0]!).requestBody).toBeUndefined();
+  });
+});
+
+describe("spend limit", () => {
+  const one = { "x-api-key": keyFor("pi-spend", 1) }; // 1 cent
+  const big = () => json({ usage: { input_tokens: 1000, output_tokens: 500 } }); // 0.003 + 0.0075 = 1.05 cents
+
+  test("the request that passes the limit finishes; the next gets 429 with the message", async () => {
+    const { base, calls } = await start({}, big);
+    const r1 = await post(base, "/v1/messages", msg(), one);
+    expect(r1.status).toBe(200);
+    await r1.text();
+    const r2 = await post(base, "/v1/messages", msg(), one);
+    expect(r2.status).toBe(429);
+    const j: any = await r2.json();
+    expect(j.error.type).toBe("rate_limit_error");
+    expect(j.error.message).toBe("[ai-proxy] this job has reached its spend limit");
+    expect(calls).toHaveLength(1);
+    // another job is unaffected
+    expect((await post(base, "/v1/messages", msg(), { "x-api-key": keyFor("pi-else", 1) })).status).toBe(200);
+  });
+
+  test("below the limit, requests continue", async () => {
+    const { base } = await start({}, () => json({ usage: { input_tokens: 100, output_tokens: 0 } }));
+    for (let i = 0; i < 3; i++) expect((await post(base, "/v1/messages", msg(), one)).status).toBe(200);
+  });
+
+  test("a request already running is not cut off", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let n = 0;
+    const { base } = await start({}, async () => {
+      if (n++ === 0) await gate;
+      return big();
+    });
+    const first = post(base, "/v1/messages", msg(), one);
+    await expect.poll(() => n).toBe(1);
+    expect((await post(base, "/v1/messages", msg(), one)).status).toBe(200); // spends past the limit
+    release();
+    const r = await first;
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as any).usage.output_tokens).toBe(500);
+    expect((await post(base, "/v1/messages", msg(), one)).status).toBe(429);
+  });
+
+  test("prices apply per model; count_tokens is free; cache tokens are priced as input", async () => {
+    const { base, logs } = await start({}, () =>
+      json({ usage: { input_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 1_000_000, output_tokens: 1_000_000 } }),
+    );
+    await (await post(base, "/v1/messages", msg({ model: "other-model" }))).text();
+    await (await post(base, "/v1/messages/count_tokens", msg())).text();
+    await expect.poll(() => logs.length).toBe(2);
+    expect(JSON.parse(logs[0]!)).toMatchObject({ jobSpendUsd: 5 }); // 3 * 1 + 1 * 2
+    expect(JSON.parse(logs[1]!)).toMatchObject({ jobSpendUsd: 5 });
+  });
+
+  test("the log has the job's spend so far and its limit in dollars, and no key or secret", async () => {
+    const { base, logs } = await start({}, big);
+    await (await post(base, "/v1/messages", msg(), one)).text();
+    await post(base, "/v1/messages", msg(), one);
+    await post(base, "/v1/messages", msg(), { "x-api-key": "pi-spend" });
+    await expect.poll(() => logs.length).toBe(3);
+    expect(JSON.parse(logs[0]!)).toMatchObject({ job: "pi-spend", jobSpendUsd: 0.0105, jobSpendLimitUsd: 0.01 });
+    expect(JSON.parse(logs[1]!)).toMatchObject({ job: "pi-spend", status: 429, jobSpendUsd: 0.0105, jobSpendLimitUsd: 0.01 });
+    expect(JSON.parse(logs[2]!)).toMatchObject({ job: null, status: 401 });
+    const all = logs.join("\n");
+    expect(all).not.toContain(SECRET);
+    expect(all).not.toContain(one["x-api-key"]);
   });
 });

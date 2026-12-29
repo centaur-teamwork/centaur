@@ -1,28 +1,32 @@
 # @centaur/ai-proxy
 
-Agents never hold a model key. Their requests come here. The proxy holds the key, allows only the listed models, caps each request, limits each job, keeps an hourly token budget, and forwards to an Anthropic Messages-compatible upstream (Anthropic itself, or a gateway such as OpenRouter).
+Agents never hold a model key. Their requests come here. The proxy holds the key, allows only the listed models, caps each request, limits each job's requests and spend, keeps an hourly token budget, and forwards to an Anthropic Messages-compatible upstream (Anthropic itself, or a gateway such as OpenRouter).
 
 - `POST /v1/messages` and `POST /v1/messages/count_tokens` (also without `/v1`, or with a repeated `/v1`). `GET /healthz` returns `ok`. Anything else is 404. Errors use Anthropic's error shape with a `[ai-proxy]` message prefix.
-- The client sends its job ID (`^pi-[a-z0-9-]{1,60}$`) as its API key, in `x-api-key` or `Authorization: Bearer`. Otherwise 401. This does not yet prove who the job is.
-- Checks, in order: model in `ALLOWED_MODELS` (403), `MAX_REQUESTS_PER_JOB` (429), `HOURLY_TOKEN_BUDGET` across all jobs (429), then `max_tokens` is capped and a thinking `budget_tokens` is lowered below it.
+- The client sends a signed job key as its API key, in `x-api-key` or `Authorization: Bearer`. The format is `cj1.<job id>.<spend limit in cents>.<expiry, Unix seconds>.<signature>`. The job ID matches `^pi-[a-z0-9-]{1,60}$`, the limit is a whole number of cents (1 or more), and the signature is the first 32 hex characters of HMAC-SHA256 over `cj1.<job id>.<cents>.<expiry>`, keyed with the bytes of `JOB_KEY_SECRET`. A wrong format, a wrong signature (compared in constant time) or an expired key gets 401. The old bare job ID is not accepted. Everything the proxy needs is in the key; there is no database.
+- `jobKey(secret, jobId, spendCents, expiresAt)` and `checkJobKey(secret, key, now)` are exported for the orchestrator. `secret` is the `JOB_KEY_SECRET` text; `expiresAt` and `now` are Unix seconds. `checkJobKey` returns the job ID, limit and expiry, or `undefined`.
+- Checks, in order: key (401), model in `ALLOWED_MODELS` (403), the job's spend limit (429, `this job has reached its spend limit`), `MAX_REQUESTS_PER_JOB` (429), `HOURLY_TOKEN_BUDGET` across all jobs (429), then `max_tokens` is capped and a thinking `budget_tokens` is lowered below it.
 - Usage is read from JSON and SSE responses: input = `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` (largest value across events wins), output = last value seen. `count_tokens` calls are not counted.
-- One JSON log line per request. The upstream key is never logged. Prompts and responses are logged only with `LOG_BODIES=true`.
+- Spend: after each finished request the proxy adds `(input × input price + output × output price) / 1,000,000` dollars to the job's spend, using `MODEL_PRICES` for the model the client asked for. Cache reads and cache writes are priced as input (simple, errs high). Once spend reaches the key's limit, further requests get 429. The request that crosses the limit finishes, and requests already running are never cut off, so a job can overshoot its limit by what those requests cost.
+- One JSON log line per request, with the job ID (never the key), `jobSpendUsd` and `jobSpendLimitUsd` in US dollars. The upstream key is never logged. Prompts and responses are logged only with `LOG_BODIES=true`.
 
-**Run one replica only.** Job counts and the hourly window are held in memory, so several replicas would each allow the full limits.
+**Run one replica only.** Job counts, job spend and the hourly window are held in memory, so several replicas would each allow the full limits.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `ALLOWED_MODELS` | required | Comma-separated model names clients may ask for. Startup fails when empty. |
+| `MODEL_PRICES` | required | `name=input/output,…`: US dollars per million tokens for each allowed model, e.g. `claude-sonnet-5-5=3/15`. Startup fails when an allowed model has no price. |
+| `JOB_KEY_SECRET` | required | The signing secret: at least 32 bytes, written as **hex** (64 or more characters of `0-9a-f`) or **base64**. A value of only hex digits is read as hex. Startup fails when missing, too short or neither form. Never logged. Make one with `openssl rand -hex 32`. |
 | `MODEL_MAP` | empty | `name=upstream-name,…` maps client model names to upstream names. |
 | `UPSTREAM_URL` | `https://api.anthropic.com` | Base URL; `/v1/messages` is appended. |
 | `UPSTREAM_API_KEY` | empty | The model key. |
 | `UPSTREAM_AUTH` | `x-api-key` | `x-api-key` or `bearer`. Startup fails on anything else. |
 | `UPSTREAM_TIMEOUT_MS` | `600000` | Wait for the upstream's response headers. Failure gives 502. Does not limit the stream. |
 | `UPSTREAM_IDLE_TIMEOUT_MS` | `120000` | A response stream is aborted when no chunk arrives for this long. A steady stream is never cut. |
-| `MAX_REQUESTS_PER_JOB` | `500` | Requests one job may make. |
-| `HOURLY_TOKEN_BUDGET` | `5000000` | Input plus output tokens per hour, all jobs. |
+| `MAX_REQUESTS_PER_JOB` | `500` | Requests one job may make. A safety net next to the spend limit. |
+| `HOURLY_TOKEN_BUDGET` | `5000000` | Input plus output tokens per hour, all jobs. A safety net. |
 | `MAX_TOKENS_CAP` | `32000` | Upper bound for `max_tokens`; used when it is missing or 0. |
 | `MAX_BODY_BYTES` | `10485760` | Larger bodies get 413. |
 | `PORT` | `8080` | Listen port. |

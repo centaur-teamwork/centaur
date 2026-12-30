@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { createGitHubClient } from "../src/index.js";
+import { createGitHubClient, GitHubError, isRateLimited } from "../src/index.js";
+import { REQUEST_TIMEOUT_MS } from "../src/github.js";
 
 const TOKEN = "ghs_secret_token_123";
 const BASE = "https://api.github.com/repos/o/r";
@@ -250,5 +251,63 @@ describe("errors", () => {
     await expect(client.editComment(-1, "x")).rejects.toThrow();
     await expect(client.addLabel(Number.NaN, "x")).rejects.toThrow();
     await expect(client.closeIssue(0, "completed")).rejects.toThrow();
+  });
+});
+
+describe("errors and listOpenIssuesWithLabel", () => {
+  function raw(status: number, headers: Record<string, string>, timeoutMs?: number) {
+    const f = (async () => new Response(JSON.stringify({ message: TOKEN }), { status, headers })) as unknown as typeof fetch;
+    return createGitHubClient({ token: TOKEN, repository: "o/r", fetch: f, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
+  }
+
+  test("a failed request throws a GitHubError with the same message, the status and the rate-limit headers", async () => {
+    const client = raw(403, { "x-ratelimit-remaining": "0", "retry-after": "30", "x-ratelimit-reset": "1767225600" });
+    const e = (await client.getIssue(1).catch((x: unknown) => x)) as GitHubError;
+    expect(e).toBeInstanceOf(GitHubError);
+    expect(e.message).toBe("GitHub GET /repos/o/r/issues/1 failed with status 403");
+    expect(e.status).toBe(403);
+    expect(e.rateLimit).toEqual({ remaining: 0, retryAfterSeconds: 30, resetAt: new Date("2026-01-01T00:00:00Z") });
+    expect(isRateLimited(e)).toBe(true);
+    expect(JSON.stringify(e.message)).not.toContain(TOKEN);
+  });
+
+  test("missing or malformed headers are left out", async () => {
+    const e = (await raw(429, { "retry-after": "soon", "x-ratelimit-remaining": "-1" }).getIssue(1).catch((x: unknown) => x)) as GitHubError;
+    expect(e.rateLimit).toEqual({});
+    expect(isRateLimited(e)).toBe(false);
+    const e2 = (await raw(500, {}).getIssue(1).catch((x: unknown) => x)) as GitHubError;
+    expect(e2.status).toBe(500);
+  });
+
+  test("every request carries a timeout signal; a request that never answers is aborted", async () => {
+    const signals: AbortSignal[] = [];
+    const f = ((_url: string, init: RequestInit) => {
+      signals.push(init.signal!);
+      return new Promise((_res, rej) => init.signal!.addEventListener("abort", () => rej(new Error("aborted"))));
+    }) as unknown as typeof fetch;
+    const client = createGitHubClient({ token: TOKEN, repository: "o/r", fetch: f, timeoutMs: 20 });
+    await expect(client.getIssue(1)).rejects.toThrow("aborted");
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
+  test("the default timeout is 30 s", () => {
+    expect(REQUEST_TIMEOUT_MS).toBe(30_000);
+  });
+
+  test("listOpenIssuesWithLabel follows pages, skips pull requests, sorts and de-duplicates", async () => {
+    const { calls, client } = fake([
+      { body: [{ number: 9 }, { number: 4, pull_request: {} }, { number: 2 }], link: `<${BASE}/issues?page=2>; rel="next"` },
+      { body: [{ number: 5 }, { number: 2 }] },
+    ]);
+    expect(await client.listOpenIssuesWithLabel("centaur:triage")).toEqual([2, 5, 9]);
+    expect(calls[0]!.url).toBe(`${BASE}/issues?state=open&labels=centaur%3Atriage&per_page=100`);
+    expect(calls[1]!.url).toBe(`${BASE}/issues?page=2`);
+  });
+
+  test("listOpenIssuesWithLabel rejects an empty or long label", async () => {
+    const { client } = fake([]);
+    await expect(client.listOpenIssuesWithLabel("")).rejects.toThrow();
+    await expect(client.listOpenIssuesWithLabel("x".repeat(101))).rejects.toThrow();
   });
 });

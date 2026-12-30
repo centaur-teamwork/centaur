@@ -119,7 +119,7 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   node packages/orchestrator/dist/cli.js pass <issue> --repo <owner/name> --config <dir> [--dry-run]
 ```
 
-- `CENTAUR_GITHUB_TOKEN` is an installation token of the **orchestrator App** that you made yourself; the command never creates tokens.
+- `CENTAUR_GITHUB_TOKEN` is an installation token of the **orchestrator App** that you made yourself; `pass` never creates tokens (`run` does, see below).
 - `CENTAUR_KEY_FILE` holds the orchestrator's key as raw bytes, at least 32.
 - `CENTAUR_ORCHESTRATOR_LOGIN` is the bot login of the orchestrator App, which posts handoffs, for example
   `centaur-teamwork-orchestrator[bot]`. `CENTAUR_AGENT_LOGIN` is the bot login of the agent App, for example
@@ -146,6 +146,43 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   person removes `centaur:paused`, the pass posts a new handoff for the same step and round, and its new job has fresh
   limits. Jobs have no `ttlSecondsAfterFinished`. A running job's GitHub token is renewed when less than 20 minutes remain, on a pass: the new token and its expiry (the Secret annotation `centaur-token-expires`) are written to the `-git-token` Secret, then the old token is revoked; a failed renewal is logged and tried again on the next pass. With `--dry-run` the pass prints `stop job <name>` and stops nothing.
 - Exit status 1 means an error (one line, never with the token or key); 2 means an unknown command or option.
+
+## Run the loop
+
+`run` does what you would do by hand: it repeats a pass over every issue that needs one, until you stop it.
+
+```sh
+CENTAUR_ORCHESTRATOR_APP_ID=<ID of the orchestrator App> \
+CENTAUR_ORCHESTRATOR_KEY_FILE=<path of the orchestrator App's private key (PEM)> \
+CENTAUR_KEY_FILE=<path of the key file> \
+CENTAUR_ORCHESTRATOR_LOGIN=<the orchestrator App's bot login> \
+CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
+  node packages/orchestrator/dist/cli.js run --repo <owner/name> --config <dir> [--interval 1m]
+```
+
+- `run` makes its own installation token from `CENTAUR_ORCHESTRATOR_APP_ID` and `CENTAUR_ORCHESTRATOR_KEY_FILE` (no
+  `permissions` argument: the App's own) and makes a new one when less than 10 minutes remain. It doesn't read
+  `CENTAUR_GITHUB_TOKEN`. The other variables, and the job-starting variables (`CENTAUR_AGENT_IMAGE` and the rest),
+  are the same as for `pass`; a missing one is a usage error (status 2) and no cycle runs.
+- `--interval` is a whole number then `s`, `m`, `h` or `d` (default `1m`, at least `15s`). The wait is counted from the
+  end of a cycle, so cycles never overlap. (The `s` unit is for this option only; durations in `centaur.yaml` are
+  unchanged.) `--dry-run` is not available.
+- **A cycle** passes, one at a time in ascending order and each at most once: every open issue (pull requests
+  excluded) with the label of any workflow step, the start step included, and every issue that has an agent job
+  (`app.kubernetes.io/managed-by=centaur`, issue number from the job's `centaur-issue` label), even if the issue is
+  closed or parked, so that its job is stopped. A job without a valid `centaur-issue` label is logged and skipped.
+  A job whose issue no longer exists is logged as an error on each cycle until the job is gone; `run` never deletes it.
+- **Errors.** If a pass throws, the error is logged and the cycle goes on. If listing issues or jobs, or making the
+  token, fails, the error is logged, the cycle ends and the next one runs on schedule. Every GitHub request times
+  out after 30 seconds, so a pass can't hang the loop.
+- **Rate limits.** A 403 or 429 with `x-ratelimit-remaining: 0` or `retry-after` ends the cycle. The next cycle waits
+  for the longer of the interval and the later of `retry-after` and `x-ratelimit-reset` (at most 15 minutes), and
+  `{"event":"rate_limited","waitMs":…}` is logged. A 403 or 429 without those headers is an ordinary error.
+- **Output.** Stdout gets one JSON line per event, each with `time`: `cycle_start`; `{issue, report}` per pass;
+  `{issue?, error}` per error (the message only, one line); `cycle_end` with `issues` and `ms`; `rate_limited`;
+  `stopping`. Tokens and keys are removed from every line, including error messages.
+- **Stopping.** On the first SIGTERM or SIGINT the pass in progress finishes, `stopping` is logged and `run` exits
+  with status 0; during a wait it exits at once. A second signal exits at once with status 1.
 
 ## Keeping this page true
 

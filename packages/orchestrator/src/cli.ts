@@ -6,7 +6,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { assertKey } from "./checks.js";
 import { loadConfigDir } from "./config-dir.js";
+import { parseInterval } from "./duration.js";
 import { createGitHubClient } from "./github.js";
+import { installationToken } from "./app-token.js";
+import { runLoop } from "./loop.js";
+import { createTokenSource } from "./token-source.js";
+import type { ConfigDir } from "./config-dir.js";
 import type { GitHubClient } from "./github.js";
 import { parseJobTemplate } from "./job-resources.js";
 import { createJobStarter } from "./job-starter.js";
@@ -14,6 +19,7 @@ import type { JobStarter, JobStarterOptions } from "./job-starter.js";
 import { createKubeClient } from "./kube.js";
 import type { KubeClient } from "./kube.js";
 import { runPass } from "./pass.js";
+import { stepLabel } from "./entry.js";
 
 export interface CliIo {
   stdout(line: string): void;
@@ -22,17 +28,31 @@ export interface CliIo {
   createClient(options: { token: string; repository: string }): GitHubClient;
   createKube(options: { namespace: string; baseUrl?: string }): KubeClient;
   createJobStarter(options: JobStarterOptions): JobStarter;
+  /** Makes an installation token (no `permissions`: the App's own). */
+  mintToken(options: { appId: string; privateKeyPem: string; repository: string }): Promise<{ token: string; expiresAt: Date }>;
+  now(): Date;
+  /** Resolves after `ms`, or early when the signal aborts. */
+  sleep(ms: number, signal: AbortSignal): Promise<void>;
+  /** Calls the handler on each SIGTERM or SIGINT; returns a function that stops listening. */
+  onSignal(handler: () => void): () => void;
+  exit(code: number): never;
 }
 
 /** Centaur's own preamble, next to the packages (the same place from `src` and from `dist`). */
 const DEFAULT_PREAMBLE = new URL("../../../prompts/preamble.md", import.meta.url);
 
 const USAGE = `Usage: centaur-orchestrator pass <issue> --repo <owner/name> --config <dir> [--dry-run]
+       centaur-orchestrator run --repo <owner/name> --config <dir> [--interval <n>s|m|h|d]
 
-Runs one pass over one issue.
+pass: runs one pass over one issue.
+run:  runs a pass over every issue with a step label, and every issue with an agent job, every --interval
+      (default 1m, at least 15s), until stopped (SIGTERM or SIGINT; a second signal exits at once).
+      It makes its own installation tokens and prints one JSON line per event.
 
 Environment:
-  CENTAUR_GITHUB_TOKEN  installation token of the orchestrator App
+  CENTAUR_GITHUB_TOKEN  pass only: installation token of the orchestrator App
+  CENTAUR_ORCHESTRATOR_APP_ID    run only: ID of the orchestrator App
+  CENTAUR_ORCHESTRATOR_KEY_FILE  run only: path of the orchestrator App's private key (PEM)
   CENTAUR_KEY_FILE      path of the orchestrator's key file (raw bytes, at least 32)
   CENTAUR_ORCHESTRATOR_LOGIN  login of the orchestrator App's bot, for example centaur-teamwork-orchestrator[bot]
   CENTAUR_AGENT_LOGIN         login of the agent App's bot, for example centaur-teamwork-agent[bot]
@@ -49,6 +69,178 @@ Starting agent jobs (off unless CENTAUR_AGENT_IMAGE is set; then the others belo
 With --dry-run, "start job <name>" is printed instead; no token is made and nothing is created.`;
 
 class UserError extends Error {}
+
+/** The job starter, when CENTAUR_AGENT_IMAGE is set; used by `pass` and `run`. */
+async function buildJobStarter(
+  env: Readonly<Record<string, string | undefined>>,
+  io: CliIo,
+  config: string,
+  settings: ConfigDir["settings"],
+  secrets: string[],
+  dry: boolean,
+): Promise<JobStarter | undefined> {
+  const image = env["CENTAUR_AGENT_IMAGE"];
+  if (image === undefined || image === "") return undefined;
+  const need = (name: string): string => {
+    const v = env[name];
+    if (v === undefined || v === "") throw new UserError(`${name} is required when CENTAUR_AGENT_IMAGE is set.`);
+    return v;
+  };
+  const templatePath = need("CENTAUR_JOB_TEMPLATE");
+  const appId = need("CENTAUR_AGENT_APP_ID");
+  const appKeyFile = need("CENTAUR_AGENT_KEY_FILE");
+  const jobKeyFile = need("CENTAUR_JOB_KEY_SECRET_FILE");
+  const namespace = env["CENTAUR_NAMESPACE"] || "centaur";
+  const kubeApi = env["CENTAUR_KUBE_API"];
+  const privateKeyPem = Buffer.from(await io.readFile(appKeyFile)).toString("utf8");
+  const jobKeySecret = Buffer.from(await io.readFile(jobKeyFile)).toString("utf8");
+  for (const s of [privateKeyPem, privateKeyPem.trim(), jobKeySecret, jobKeySecret.trim()]) if (s.length >= 8) secrets.push(s);
+  const template = parseJobTemplate(Buffer.from(await io.readFile(templatePath)).toString("utf8"));
+  const preambleUrl = settings.preamble.custom && settings.preamble.file !== undefined ? join(config, "..", settings.preamble.file) : DEFAULT_PREAMBLE;
+  const preamble = Buffer.from(await io.readFile(typeof preambleUrl === "string" ? preambleUrl : fileURLToPath(preambleUrl))).toString("utf8");
+  return io.createJobStarter({
+    kube: io.createKube({ namespace, ...(kubeApi !== undefined && kubeApi !== "" ? { baseUrl: kubeApi } : {}) }),
+    template,
+    image,
+    namespace,
+    appId,
+    privateKeyPem,
+    jobKeySecret,
+    preamble,
+    defaults: settings.defaults.agent,
+    ...(dry ? { dryRun: io.stdout } : {}),
+  });
+}
+
+function addKeySecrets(secrets: string[], key: Uint8Array): void {
+  const keyText = Buffer.from(key);
+  for (const s of [keyText.toString("utf8"), keyText.toString("latin1"), keyText.toString("base64"), keyText.toString("hex")]) {
+    if (s.length >= 8) secrets.push(s);
+  }
+}
+
+const TOKEN_SHAPE = /gh[a-z]_[A-Za-z0-9]{20,}/g;
+const REPO_SHAPE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+type Parsed = { values: { repo?: string; config?: string; "dry-run"?: boolean; interval?: string }; positionals: string[] };
+
+async function runCommand(
+  parsed: Parsed,
+  env: Readonly<Record<string, string | undefined>>,
+  io: CliIo,
+  usageError: (message: string | undefined) => number,
+): Promise<number> {
+  const secrets: string[] = [];
+  const clean = (text: string): string => {
+    let out = text;
+    for (const s of secrets) out = out.split(s).join("***");
+    return out.replace(TOKEN_SHAPE, "***");
+  };
+  // Secrets are removed from each string before it is encoded (a PEM has newlines, which JSON escapes), and again from the line.
+  const scrub = (value: unknown): unknown => {
+    if (typeof value === "string") return clean(value).replace(/\s*\r?\n\s*/g, " ");
+    if (Array.isArray(value)) return value.map(scrub);
+    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)]));
+    return value;
+  };
+  const line = (record: Record<string, unknown>): void => {
+    io.stdout(clean(JSON.stringify(scrub(record))));
+  };
+
+  let intervalMs: number;
+  const { repo, config } = parsed.values;
+  try {
+    if (parsed.positionals.length > 1) throw new UserError("run takes no issue number.");
+    if (parsed.values["dry-run"] === true) throw new UserError("--dry-run is only for pass.");
+    if (repo === undefined || config === undefined) throw new UserError("--repo and --config are required.");
+    if (!REPO_SHAPE.test(repo)) throw new UserError("--repo must be owner/name.");
+    try {
+      intervalMs = parseInterval(parsed.values.interval ?? "1m");
+    } catch (e) {
+      throw new UserError((e as Error).message);
+    }
+    for (const name of ["CENTAUR_ORCHESTRATOR_APP_ID", "CENTAUR_ORCHESTRATOR_KEY_FILE", "CENTAUR_KEY_FILE", "CENTAUR_ORCHESTRATOR_LOGIN", "CENTAUR_AGENT_LOGIN"]) {
+      const v = env[name];
+      if (v === undefined || v === "") throw new UserError(`${name} is required.`);
+    }
+  } catch (e) {
+    if (e instanceof UserError) return usageError(e.message);
+    throw e;
+  }
+
+  try {
+    const appId = env["CENTAUR_ORCHESTRATOR_APP_ID"]!;
+    const key = await io.readFile(env["CENTAUR_KEY_FILE"]!);
+    addKeySecrets(secrets, key);
+    assertKey("orchestrator", key);
+    const privateKeyPem = Buffer.from(await io.readFile(env["CENTAUR_ORCHESTRATOR_KEY_FILE"]!)).toString("utf8");
+    for (const s of [privateKeyPem, privateKeyPem.trim()]) if (s.length >= 8) secrets.push(s);
+    for (const l of privateKeyPem.split(/\r?\n/)) if (l.length >= 16 && !l.startsWith("-----")) secrets.push(l.trim());
+    const token = env["CENTAUR_GITHUB_TOKEN"];
+    if (token !== undefined && token !== "") secrets.push(token);
+
+    const { workflow, roles, settings } = await loadConfigDir(config!);
+    const jobs = await buildJobStarter(env, io, config!, settings, secrets, false);
+    const kubeApi = env["CENTAUR_KUBE_API"];
+    const kube = io.createKube({ namespace: env["CENTAUR_NAMESPACE"] || "centaur", ...(kubeApi !== undefined && kubeApi !== "" ? { baseUrl: kubeApi } : {}) });
+
+    const tokens = createTokenSource({
+      mint: () => io.mintToken({ appId, privateKeyPem, repository: repo! }),
+      now: () => io.now(),
+      onToken: (t) => secrets.push(t),
+    });
+    let cached: { token: string; client: GitHubClient } | undefined;
+    const clientFor = async (): Promise<GitHubClient> => {
+      const t = await tokens.get();
+      if (cached?.token !== t) cached = { token: t, client: io.createClient({ token: t, repository: repo! }) };
+      return cached.client;
+    };
+    const context = {
+      key,
+      repository: repo!,
+      workflow,
+      roles,
+      people: settings.people,
+      orchestratorLogin: env["CENTAUR_ORCHESTRATOR_LOGIN"]!,
+      agentLogin: env["CENTAUR_AGENT_LOGIN"]!,
+      checks: { maxWait: settings.checks.max_wait, maxRounds: settings.checks.max_rounds },
+      ...(jobs !== undefined ? { jobs } : {}),
+    };
+    const stepLabels = Object.keys(workflow.steps)
+      .map((step) => stepLabel(step))
+      .filter((l): l is string => l !== undefined);
+
+    const abort = new AbortController();
+    let signals = 0;
+    const off = io.onSignal(() => {
+      signals++;
+      if (signals === 1) abort.abort();
+      else io.exit(1);
+    });
+    try {
+      await runLoop({
+        stepLabels,
+        intervalMs,
+        listIssuesWithLabel: async (label) => (await clientFor()).listOpenIssuesWithLabel(label),
+        listJobs: () => kube.listJobs("app.kubernetes.io/managed-by=centaur"),
+        pass: async (issue) => runPass(await clientFor(), context, issue),
+        now: () => io.now(),
+        sleep: (ms, signal) => io.sleep(ms, signal),
+        signal: abort.signal,
+        log: (record) => line(record),
+      });
+    } finally {
+      off();
+    }
+    return 0;
+  } catch (e) {
+    // A missing job-starting variable is a usage error (2); anything else, for example an unreadable file, is 1.
+    if (e instanceof UserError) return usageError(clean(e.message));
+    const message = e instanceof Error ? e.message : String(e);
+    io.stderr(`Error: ${clean(message).replace(/\s*\r?\n\s*/g, " ").trim()}`);
+    return 1;
+  }
+}
 
 /** Wraps a client so reads go through and each write is printed instead of made. */
 function dryRun(client: GitHubClient, print: (line: string) => void): GitHubClient {
@@ -72,6 +264,7 @@ function dryRun(client: GitHubClient, print: (line: string) => void): GitHubClie
     getPermission: (login) => client.getPermission(login),
     findPullRequest: (branch) => client.findPullRequest(branch),
     getChecks: (sha) => client.getChecks(sha),
+    listOpenIssuesWithLabel: (label) => client.listOpenIssuesWithLabel(label),
     async closeIssue(issue, reason) {
       print(`close #${issue} as ${reason}`);
     },
@@ -96,13 +289,16 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
         repo: { type: "string" },
         config: { type: "string" },
         "dry-run": { type: "boolean" },
+        interval: { type: "string" },
       },
     });
   } catch (e) {
     return usageError((e as Error).message.split("\n")[0]);
   }
   const [command, issueText, ...extra] = parsed.positionals;
+  if (command === "pass" && parsed.values.interval !== undefined) return usageError("--interval is only for run.");
   if (command === undefined) return usageError(undefined);
+  if (command === "run") return runCommand(parsed, env, io, usageError);
   if (command !== "pass") return usageError(`Unknown command ${JSON.stringify(command)}.`);
 
   const secrets: string[] = [];
@@ -137,10 +333,7 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
     secrets.push(token!);
 
     const key = await io.readFile(keyFile!);
-    const keyText = Buffer.from(key);
-    for (const s of [keyText.toString("utf8"), keyText.toString("latin1"), keyText.toString("base64"), keyText.toString("hex")]) {
-      if (s.length >= 8) secrets.push(s);
-    }
+    addKeySecrets(secrets, key);
     assertKey("orchestrator", key);
 
     const { workflow, roles, settings } = await loadConfigDir(config);
@@ -148,39 +341,7 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
     const dry = parsed.values["dry-run"] === true;
     if (dry) client = dryRun(client, io.stdout);
 
-    let jobs: JobStarter | undefined;
-    const image = env["CENTAUR_AGENT_IMAGE"];
-    if (image !== undefined && image !== "") {
-      const need = (name: string): string => {
-        const v = env[name];
-        if (v === undefined || v === "") throw new UserError(`${name} is required when CENTAUR_AGENT_IMAGE is set.`);
-        return v;
-      };
-      const templatePath = need("CENTAUR_JOB_TEMPLATE");
-      const appId = need("CENTAUR_AGENT_APP_ID");
-      const appKeyFile = need("CENTAUR_AGENT_KEY_FILE");
-      const jobKeyFile = need("CENTAUR_JOB_KEY_SECRET_FILE");
-      const namespace = env["CENTAUR_NAMESPACE"] || "centaur";
-      const kubeApi = env["CENTAUR_KUBE_API"];
-      const privateKeyPem = Buffer.from(await io.readFile(appKeyFile)).toString("utf8");
-      const jobKeySecret = Buffer.from(await io.readFile(jobKeyFile)).toString("utf8");
-      for (const s of [privateKeyPem, privateKeyPem.trim(), jobKeySecret, jobKeySecret.trim()]) if (s.length >= 8) secrets.push(s);
-      const template = parseJobTemplate(Buffer.from(await io.readFile(templatePath)).toString("utf8"));
-      const preambleUrl = settings.preamble.custom && settings.preamble.file !== undefined ? join(config, "..", settings.preamble.file) : DEFAULT_PREAMBLE;
-      const preamble = Buffer.from(await io.readFile(typeof preambleUrl === "string" ? preambleUrl : fileURLToPath(preambleUrl))).toString("utf8");
-      jobs = io.createJobStarter({
-        kube: io.createKube({ namespace, ...(kubeApi !== undefined && kubeApi !== "" ? { baseUrl: kubeApi } : {}) }),
-        template,
-        image,
-        namespace,
-        appId,
-        privateKeyPem,
-        jobKeySecret,
-        preamble,
-        defaults: settings.defaults.agent,
-        ...(dry ? { dryRun: io.stdout } : {}),
-      });
-    }
+    const jobs = await buildJobStarter(env, io, config, settings, secrets, dry);
     const report = await runPass(
       client,
       {
@@ -212,6 +373,28 @@ const realIo: CliIo = {
   createClient: (options) => createGitHubClient(options),
   createKube: (options) => createKubeClient(options),
   createJobStarter: (options) => createJobStarter(options),
+  mintToken: (options) => installationToken(options),
+  now: () => new Date(),
+  sleep: (ms, signal) =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      const done = (): void => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      signal.addEventListener("abort", done);
+    }),
+  onSignal: (handler) => {
+    process.on("SIGTERM", handler);
+    process.on("SIGINT", handler);
+    return () => {
+      process.off("SIGTERM", handler);
+      process.off("SIGINT", handler);
+    };
+  },
+  exit: (code) => process.exit(code),
 };
 
 const entry = process.argv[1];

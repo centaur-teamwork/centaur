@@ -49,8 +49,8 @@ kubectl -n centaur create secret generic centaur-ai-proxy \
   --from-literal=JOB_KEY_SECRET="$(openssl rand -hex 32)"
 ```
 
-Agent jobs also read the Secret `centaur-github-token` (key `git-token`, mounted at `/var/run/centaur`) and one job key
-Secret per job (key `job-key`); the orchestrator creates those.
+Each agent job also reads its own GitHub token Secret (key `git-token`, mounted at `/var/run/centaur`) and its own job key
+Secret (key `job-key`); the orchestrator creates those for every job.
 
 ## Apply
 

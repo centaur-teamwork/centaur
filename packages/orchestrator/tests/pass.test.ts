@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   jobCode, parseRole, parseWorkflow, readHandoffState, readSignedHandoff, runPass, signHandoff, writeHandoff,
 } from "../src/index.js";
-import { BUILT_IN_LABELS, stepLabel } from "../src/index.js";
+import { BUILT_IN_LABELS, jobName, stepLabel } from "../src/index.js";
 import type { ChecksResult, PullRequestInfo, Permission, GitHubClient, GitHubComment, GitHubIssueEvent, HandoffState, JobStatus, PassContext } from "../src/index.js";
 
 const T = new URL("../../../templates/", import.meta.url);
@@ -362,7 +362,7 @@ describe("runPass", () => {
       c.checks = "passed";
       expect(await runPass(c, { ...at("2026-01-01T01:00:00Z"), workflow: wf, jobs }, issue)).toMatchObject({ outcome: "closed" });
       expect(c.closed).toBeDefined();
-      expect(stops).toEqual([undefined]);
+      expect(stops).toEqual([undefined, undefined]); // the early stop, then the close
     });
 
     test("closed or merged PR, no PR, person step: checks aren't read", async () => {
@@ -716,7 +716,7 @@ describe("runPass ending and stopping jobs", () => {
     const j = jobs();
     const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
     expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "handoff", commentId: 1000 });
-    expect(j.stops).toEqual([{ issue, step: "agent_review", round: 1, handoffId: 1000 }]);
+    expect(j.stops).toEqual([undefined, { issue, step: "agent_review", round: 1, handoffId: 1000 }]);
   });
 
   test("an accepted result for a person's step stops the previous job too", async () => {
@@ -724,7 +724,7 @@ describe("runPass ending and stopping jobs", () => {
     const c = fake([handoff(10, { step: "agent_review", round: 1 }), agent(11, "Reviewer", "agent_review", "/review_passed", code(10))]);
     const r = await runPass(c, withJobs(j), issue);
     expect(r).toMatchObject({ outcome: "handoff" });
-    expect(j.stops).toHaveLength(1);
+    expect(j.stops).toHaveLength(2);
   });
 
   test("a pause by a person stops jobs, and so does a close", async () => {
@@ -766,6 +766,101 @@ describe("runPass ending and stopping jobs", () => {
     const j = jobs();
     j.stopJobs = async () => { throw new Error("kube down"); };
     await expect(runPass(fake([start], "closed"), withJobs(j), issue)).rejects.toThrow("kube down");
+  });
+});
+
+describe("runPass stops the job of a handoff that has a result", () => {
+  type Ref = { issue: number; step: string; round: number; handoffId: number };
+  function jobs(names: string[] = ["centaur-95-build-r2-aaaaaa"]) {
+    const f = {
+      names,
+      stops: [] as (Ref | undefined)[],
+      ensured: [] as number[],
+      renewed: 0,
+      ensureJob: async (i: { handoffId: number }) => { f.ensured.push(i.handoffId); return "started" as const; },
+      jobStatus: async () => ({ state: "running" as const }),
+      stopJobs: async (_i: number, except?: Ref) => { f.stops.push(except); return f.stops.length === 1 ? f.names : []; },
+      renewToken: async () => { f.renewed++; return "renewed" as const; },
+    };
+    return f;
+  }
+  const withJobs = (j: ReturnType<typeof jobs>): PassContext => ({ ...ctx, jobs: j, now: () => new Date("2026-01-01T00:10:00Z") });
+  const start = handoff(10, { step: "build", round: 2, last_push: "build" });
+  const result = (body: string) => [start, agent(11, "Developer", "build", body, code(10))];
+  const perms = { maya: "write" };
+
+  test("need_input: stops the job, adds the label, reports the names; waiting passes add no field", async () => {
+    const j = jobs();
+    const c = fake(result("/need_input"), "open", [], perms);
+    expect(await runPass(c, withJobs(j), issue)).toEqual({ outcome: "need_input_asked", marked: [], replied: [], stopped: ["centaur-95-build-r2-aaaaaa"] });
+    expect(j.stops).toEqual([undefined]);
+    expect(builtIn(c.labels)).toEqual(["centaur:need-input"]);
+    j.names = [];
+    expect(await runPass(c, withJobs(j), issue)).toEqual({ outcome: "need_input_waiting", marked: [], replied: [] });
+    expect(j.stops).toEqual([undefined, undefined]);
+  });
+
+  test("the answer starts a job with a different name from the stopped one", async () => {
+    const j = jobs();
+    const c = fake([...result("/need_input"), human(12, "maya", "Use option 2.")], "open", ["centaur:need-input"], perms);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "need_input_answered", commentId: 1000 });
+    expect(j.ensured).toEqual([1000]);
+    const before = jobName(issue, "build", 2, "10").name;
+    const after = jobName(issue, "build", 2, "1000").name;
+    expect(before).not.toBe(after);
+  });
+
+  test("limit_reached stops the job", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "agent_review", round: 4 }), agent(11, "Reviewer", "agent_review", "/changes_requested", code(10))]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "limit_reached", stopped: ["centaur-95-build-r2-aaaaaa"] });
+    expect(j.stops.length).toBeGreaterThan(0);
+  });
+
+  test("checks_failed stops the job before the work goes back", async () => {
+    const j = jobs();
+    const c = fake(result("/pr_ready"));
+    c.pr = { number: 5, state: "open", head: "b".repeat(40), headAuthor: "bot" };
+    c.checks = "failed";
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "checks_failed", stopped: ["centaur-95-build-r2-aaaaaa"] });
+    expect(j.stops[0]).toBeUndefined();
+  });
+
+  test("an ordinary handoff stops the job", async () => {
+    const j = jobs();
+    const r = await runPass(fake(result("/pr_ready")), withJobs(j), issue);
+    expect(r).toMatchObject({ outcome: "handoff", stopped: ["centaur-95-build-r2-aaaaaa"] });
+    expect(j.stops[0]).toBeUndefined();
+  });
+
+  test("checks_pending stops the job", async () => {
+    const j = jobs();
+    const c = fake(result("/pr_ready"));
+    c.pr = { number: 4, state: "open", head: "a".repeat(40), headAuthor: "someone" };
+    c.checks = "pending";
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "checks_pending", stopped: ["centaur-95-build-r2-aaaaaa"] });
+    expect(j.stops[0]).toBeUndefined();
+  });
+
+  test("a running job with no result is not stopped early and gets its token renewed", async () => {
+    const j = jobs();
+    expect(await runPass(fake([start]), withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+    expect(j.stops).toEqual([{ issue, step: "build", round: 2, handoffId: 10 }]);
+    expect(j.renewed).toBe(1);
+  });
+
+  test("a failing stop is reported, the result is still handled, and the next pass stops again", async () => {
+    const j = jobs();
+    j.stopJobs = async () => { throw new Error("kube down\nmore"); };
+    const c = fake(result("/need_input"), "open", [], perms);
+    expect(await runPass(c, withJobs(j), issue)).toEqual({ outcome: "need_input_asked", marked: [], replied: [], stopError: "kube down" });
+    expect(builtIn(c.labels)).toEqual(["centaur:need-input"]);
+    const ok = jobs();
+    expect(await runPass(c, withJobs(ok), issue)).toMatchObject({ outcome: "need_input_waiting", stopped: ["centaur-95-build-r2-aaaaaa"] });
+  });
+
+  test("without jobs nothing is stopped", async () => {
+    expect(await runPass(fake(result("/need_input"), "open", [], perms), ctx, issue)).toEqual({ outcome: "need_input_asked", marked: [], replied: [] });
   });
 });
 

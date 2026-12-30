@@ -63,6 +63,10 @@ export interface PassBase {
   replied: number[];
   /** Whether the pass started the agent job for the latest handoff, or found it. Left out when no job is due or `jobs` isn't given. */
   job?: "started" | "exists";
+  /** Names of the jobs this pass stopped. Left out when it stopped none, so a waiting issue adds no noise. */
+  stopped?: string[];
+  /** Why stopping the finished job failed (the pass went on; the next pass tries again). Left out when it didn't fail. */
+  stopError?: string;
 }
 
 export type PassReport = PassBase & Outcome;
@@ -97,7 +101,16 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   const marked: number[] = [];
   const replied: number[] = [];
   let job: "started" | "exists" | undefined;
-  const done = (r: Outcome): PassReport => ({ marked, replied, ...(job !== undefined ? { job } : {}), ...r });
+  const stopped: string[] = [];
+  let stopError: string | undefined;
+  const done = (r: Outcome): PassReport => ({
+    marked,
+    replied,
+    ...(job !== undefined ? { job } : {}),
+    ...(stopped.length > 0 ? { stopped } : {}),
+    ...(stopError !== undefined ? { stopError } : {}),
+    ...r,
+  });
 
   /** If `state`'s step is an agent's, makes sure the job for handoff `handoffId` exists. */
   const ensureJob = async (handoffId: number, state: HandoffState): Promise<void> => {
@@ -122,12 +135,24 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
 
   /** Stops every job of the issue: it is paused or closed. */
   const stopAll = async (): Promise<void> => {
-    if (context.jobs !== undefined) await context.jobs.stopJobs(issue);
+    if (context.jobs !== undefined) stopped.push(...(await context.jobs.stopJobs(issue)));
   };
 
+  /**
+   * An accepted result exists, so the job of the latest handoff has nothing left to do: stops it now, whatever the result
+   * leads to (a person is asked, checks are awaited, the work moves on). A failure is reported, not thrown, so the result's
+   * own handling still runs; the next pass stops again, since the result is still the latest one.
+   */
+  const stopFinished = async (): Promise<void> => {
+    try {
+      await stopAll();
+    } catch (error) {
+      stopError = (error instanceof Error ? error.message : String(error)).split(/\r?\n/)[0]!;
+    }
+  };
   /** The work moved on to handoff `handoffId`: stops the earlier jobs, then starts the new job if an agent plays the step. */
   const moveOn = async (handoffId: number, state: HandoffState): Promise<void> => {
-    if (context.jobs !== undefined) await context.jobs.stopJobs(issue, { issue, step: state.step, round: state.round, handoffId });
+    if (context.jobs !== undefined) stopped.push(...(await context.jobs.stopJobs(issue, { issue, step: state.step, round: state.round, handoffId })));
     await ensureJob(handoffId, state);
   };
 
@@ -279,6 +304,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     return done({ outcome: "nothing", reason: "no_result" });
   }
   if (accepted.name !== "need_input" && hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
+  await stopFinished();
 
   if (accepted.name === "need_input") {
     const state = assessment.handoff.state;

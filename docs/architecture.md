@@ -39,8 +39,8 @@ the chain, the pass adds `centaur:paused` and posts one comment (marked `<!-- ce
 the handoff record is out of order and a person must check it. The code is in
 `packages/orchestrator/src/handoff.ts` and `handoff-signature.ts`.
 
-**Answering `need_input`.** When an agent's accepted result is `need_input`, the pass adds `centaur:need-input`
-to the issue and posts nothing. The first comment after that result that comes from a person (not a bot), isn't a
+**Answering `need_input`.** When an agent's accepted result is `need_input`, the pass stops the step's job (see Job life
+cycle), adds `centaur:need-input` to the issue and posts nothing. The first comment after that result that comes from a person (not a bot), isn't a
 result comment for the step, and whose author has write, maintain or admin permission on the repository is the
 answer. Then the pass posts a new signed handoff for the same step and round, whose state records the result
 `need_input` with the agent's result URL and keeps `last_push`, and whose text links the answer on the line after
@@ -145,7 +145,10 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   the parent of `--config`, or the root on GitHub) when `preamble.custom` is true. With `--dry-run` it prints `start job <name>` and makes no token and no
   Kubernetes object. The token, the job key and the two secret files are never printed.
 - **Job life cycle.** A job starts after the handoff for an agent step. It stops, and its GitHub token is revoked, when
-  the work moves on (the pass posts the next handoff), or the issue is paused or closed. Stopping revokes the token
+  the work moves on (the pass posts the next handoff), or the issue is paused or closed. It also stops as soon as the
+  handoff has an accepted result, whatever happens next: while a person is asked (`need_input`), while checks are
+  awaited, and when the work moves on. The stop runs early in the pass and is repeated on every pass, so it is safe when
+  the job is already gone; a failed stop doesn't block the result's handling, is reported as `stopError` and is retried. Stopping revokes the token
   from the job's `-git-token` Secret first, then deletes the Job, and its ConfigMap and Secrets go with it; a revoke
   error is logged without the token and doesn't block the delete. A job that ends without a result (it failed, or
   completed and no result showed up within 2 minutes) pauses the issue with a note naming the step and the reason
@@ -207,7 +210,8 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   config yet (at startup, or the first commit is invalid, or `.centaur/` is missing), each cycle logs
   `{"event":"no_config"}` and passes no issue until a commit fixes it. A failed read (GitHub error, rate limit, network)
   keeps the last good config, logs `{"event":"config_read_failed","error":…}`, and is tried again on the next cycle.
-- **Output.** Stdout gets one JSON line per event, each with `time`: `cycle_start`; `{issue, report}` per pass;
+- **Output.** Stdout gets one JSON line per event, each with `time`: `cycle_start`; `{issue, report}` per pass (the report lists `stopped`, the names of the jobs the pass stopped, and `stopError` when a stop
+  failed, each only when set);
   `{issue?, error}` per error (the message only, one line); `retrospectives` with a report, `retrospective_started`,
   `retrospective_finished`, `retrospective_failed`, `retrospective_gave_up`; `cycle_end` with `issues` and `ms`; `rate_limited`; the config events above;
   `stopping`. Tokens and keys are removed from every line, including error messages.

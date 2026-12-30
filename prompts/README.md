@@ -64,13 +64,7 @@ filled in by Centaur:
 | `{{run_time}}`, `{{spend_usd}}` | `learning.limits` from `centaur.yaml`, or `20m` and `2` when they aren't set |
 | `{{issues_before_fix}}` | `learning.issues_before_fix` from `centaur.yaml`, or `3` when it isn't set |
 
-It uses the model in `learning.model`, or `claude-sonnet-5-5` when it isn't set. Its token can comment on issues
-and open issues; it can't push or change files. Issues labelled
-`centaur:misses` don't start it.
-
-**Running it by hand** (while a person plays the orchestrator), each time an issue closes:
-1. Once per repository, create the label: `gh label create centaur:misses`.
-2. Start a fresh agent session in the repository, on an up-to-date default branch.
-3. Paste all of `retrospective.md`, with its placeholders filled in from the table above.
-4. The session runs with your own GitHub access, not a scoped token, so afterwards check it touched only the
-   `Misses: <role>` issues, the fix issues it opened, and one comment on the closed issue.
+It uses the model in `learning.model`, or `claude-sonnet-5-5` when it isn't set. Its token has the orchestrator's
+`comment` access: it can comment on issues, open issues and edit their text, and it can't push or change files.
+Issues labelled `centaur:misses` don't start it. When the orchestrator starts it is described in
+[the architecture](../docs/architecture.md#run-the-loop).

@@ -30,7 +30,13 @@ export interface JobControl {
    * Returns the names of the jobs stopped.
    */
   stopJobs(issue: number, except?: JobRef): Promise<string[]>;
+  /** Stops the one Job for a handoff the same way. A Job that is already gone is not an error. */
+  stopJob(ref: JobRef): Promise<void>;
 }
+
+/** The label that marks a retrospective job; `stopJobs` and the loop leave these alone. */
+export const KIND_LABEL = "centaur-kind";
+export const RETROSPECTIVE_KIND = "retrospective";
 
 export interface JobControlOptions {
   kube: KubeClient;
@@ -80,7 +86,32 @@ function failureReason(condition: Obj, pods: Obj[]): string {
 
 export function createJobControl(opts: JobControlOptions): JobControl {
   const log = opts.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+  /** Revokes the job's token (a failure is logged), then deletes the Job. */
+  const stopByName = async (name: string): Promise<void> => {
+    let token = "";
+    try {
+      const secret = await opts.kube.getSecret(`${name}-git-token`);
+      const data = isObj(secret?.["data"]) ? secret["data"] : {};
+      token = Buffer.from(text(data["git-token"]), "base64").toString("utf8").trim();
+    } catch (e) {
+      log(`Reading the token of job ${name} failed: ${oneLine((e as Error).message)}`);
+    }
+    if (token !== "") {
+      try {
+        await revokeToken(token, opts.fetch);
+      } catch (e) {
+        log(`Revoking the token of job ${name} failed: ${oneLine((e as Error).message).split(token).join("[redacted]")}`);
+      }
+    }
+    await opts.kube.deleteJob(name);
+  };
   return {
+    async stopJob(ref) {
+      const name = jobName(ref.issue, ref.step, ref.round, String(ref.handoffId)).name;
+      if (opts.dryRun !== undefined) opts.dryRun(`stop job ${name}`);
+      else await stopByName(name);
+    },
+
     async jobStatus(ref) {
       if (opts.dryRun !== undefined && ref.handoffId === 0) return { state: "missing" };
       const name = jobName(ref.issue, ref.step, ref.round, String(ref.handoffId)).name;
@@ -107,30 +138,17 @@ export function createJobControl(opts: JobControlOptions): JobControl {
       const stopped: string[] = [];
       let failure: unknown;
       for (const job of jobs) {
-        const name = text((job as KubeObject).metadata?.["name"]);
+        const meta = (job as KubeObject).metadata;
+        const name = text(meta?.["name"]);
         if (name === "" || name === keep) continue;
+        if (isObj(meta?.["labels"]) && meta["labels"][KIND_LABEL] === RETROSPECTIVE_KIND) continue;
         if (opts.dryRun !== undefined) {
           opts.dryRun(`stop job ${name}`);
           stopped.push(name);
           continue;
         }
-        let token = "";
         try {
-          const secret = await opts.kube.getSecret(`${name}-git-token`);
-          const data = isObj(secret?.["data"]) ? secret["data"] : {};
-          token = Buffer.from(text(data["git-token"]), "base64").toString("utf8").trim();
-        } catch (e) {
-          log(`Reading the token of job ${name} failed: ${oneLine((e as Error).message)}`);
-        }
-        if (token !== "") {
-          try {
-            await revokeToken(token, opts.fetch);
-          } catch (e) {
-            log(`Revoking the token of job ${name} failed: ${oneLine((e as Error).message).split(token).join("[redacted]")}`);
-          }
-        }
-        try {
-          await opts.kube.deleteJob(name);
+          await stopByName(name);
           stopped.push(name);
         } catch (e) {
           failure ??= e;

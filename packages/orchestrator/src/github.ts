@@ -14,6 +14,15 @@ export interface GitHubIssue {
   labels: string[];
 }
 
+/** A closed issue, as the list of closed issues gives it. */
+export interface ClosedIssue {
+  number: number;
+  /** When it was closed (ISO 8601). */
+  closedAt: string;
+  /** Names of the labels it has now. */
+  labels: string[];
+}
+
 export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
 const PERMISSIONS: readonly string[] = ["admin", "maintain", "write", "triage", "read", "none"];
 
@@ -89,6 +98,11 @@ export interface GitHubClient {
   getChecks(sha: string): Promise<ChecksResult>;
   /** Numbers of the open issues with the label, ascending. Pull requests are left out. */
   listOpenIssuesWithLabel(label: string): Promise<number[]>;
+  /**
+   * The closed issues updated at or after `since`, oldest close first. GitHub's `since` filters on the last update,
+   * not on the close time, so a caller that needs the close time must check `closedAt`. Pull requests are left out.
+   */
+  listClosedIssuesSince(since: Date): Promise<ClosedIssue[]>;
 }
 
 export interface GitHubClientOptions {
@@ -284,6 +298,22 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
         url = nextUrl(response.headers.get("link"));
       }
       return [...new Set(out)].sort((a, b) => a - b);
+    },
+    async listClosedIssuesSince(since) {
+      if (!(since instanceof Date) || Number.isNaN(since.getTime())) throw new Error("since must be a valid date");
+      const out: ClosedIssue[] = [];
+      let url: string | undefined = `${API}${repo}/issues?state=closed&since=${encodeURIComponent(since.toISOString())}&sort=updated&direction=desc&per_page=100`;
+      while (url !== undefined) {
+        const response = await request("GET", url);
+        const page = (await response.json()) as Array<{ number: number; closed_at?: string | null; pull_request?: unknown; labels?: Array<string | { name?: string | null }> }>;
+        for (const i of page) {
+          if (i.pull_request !== undefined || !Number.isSafeInteger(i.number) || i.number < 1 || typeof i.closed_at !== "string") continue;
+          const labels = (i.labels ?? []).map((l) => (typeof l === "string" ? l : (l.name ?? ""))).filter((l) => l !== "");
+          out.push({ number: i.number, closedAt: i.closed_at, labels });
+        }
+        url = nextUrl(response.headers.get("link"));
+      }
+      return out.sort((a, b) => Date.parse(a.closedAt) - Date.parse(b.closedAt) || a.number - b.number);
     },
     async getChecks(sha) {
       assertSha(sha);

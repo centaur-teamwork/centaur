@@ -1,4 +1,4 @@
-import { assessIssue } from "./assess.js";
+import { assessIssue, withAuthors } from "./assess.js";
 import type { AssessContext, IssueComment } from "./assess.js";
 import { durationMs } from "./duration.js";
 import type { GitHubClient, PullRequestInfo } from "./github.js";
@@ -159,15 +159,9 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     return done({ outcome: "nothing", reason: "paused" });
   }
 
-  const orchestrator = context.orchestratorLogin.toLowerCase();
-  const agent = context.agentLogin.toLowerCase();
   const listed = await client.listComments(issue);
   const botIds = new Set(listed.filter((c) => c.isApp).map((c) => c.id)); // any bot, not only ours
-  const comments: IssueComment[] = listed.map((c) => ({
-    ...c,
-    isApp: c.isApp && c.author.toLowerCase() === agent,
-    isOrchestrator: c.isApp && c.author.toLowerCase() === orchestrator,
-  }));
+  const comments: IssueComment[] = withAuthors(listed, context.orchestratorLogin, context.agentLogin);
   const ctx: AssessContext = {
     key: context.key,
     repository: context.repository,

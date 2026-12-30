@@ -96,7 +96,7 @@ TypeScript on Node.js, in one repository. Installed with a Helm chart.
 | Folder | Holds |
 |---|---|
 | `packages/orchestrator`, `packages/agent-job`, `packages/ai-proxy`, `packages/egress-proxy` | One package per component: code in `src/`, unit tests in `tests/` |
-| `prompts/` | The instructions Centaur gives agents itself: the preamble and the retrospective. Until the orchestrator is built, [the notes there](../prompts/README.md) say how it must run them. |
+| `prompts/` | The instructions Centaur gives agents itself: the preamble and the retrospective; [the notes there](../prompts/README.md) say what is still to be built. |
 | `.centaur/` | This repository's own workflow, roles and settings, which Centaur uses to build itself |
 | `templates/` | The default workflow, roles and settings a team starts from |
 | `docs/` | This page, [the two GitHub Apps](github-apps.md), the [format of the `.centaur/` files](centaur-files.md) and [how to write roles](writing-roles.md) |
@@ -179,6 +179,19 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   (`app.kubernetes.io/managed-by=centaur`, issue number from the job's `centaur-issue` label), even if the issue is
   closed or parked, so that its job is stopped. A job without a valid `centaur-issue` label is logged and skipped.
   A job whose issue no longer exists is logged as an error on each cycle until the job is gone; `run` never deletes it.
+  Retrospective jobs (below) carry the label `centaur-kind=retrospective` and are left out: their issue is closed, and a
+  pass would stop them.
+- **Retrospectives.** After the passes, a cycle with a config also looks at the issues closed since the last cycle (24 hours
+  back at startup, plus a minute of overlap) and starts the retrospective in `prompts/retrospective.md` for each one that
+  has an accepted handoff from the orchestrator App, has or had a step label, is not labelled `centaur:misses`, and has no
+  retrospective yet. Nothing starts when `learning.enabled` is `false`, or when job starting is off. The job has the step
+  name `retrospective`, round 1, the model and limits of `learning`, no thinking, and a token with `comment` access only.
+  It posts no workflow result and is never waited for: when it completes, fails or runs out its time it is logged
+  (`retrospective_finished` or `retrospective_failed`) and stopped, and the issue is not paused, labelled or commented on.
+  **Once per issue:** the orchestrator first posts a note with the line `<!-- centaur-retrospective: started -->`, then
+  starts the job, whose name comes from the note's ID. A note from anyone else doesn't count. If the job can't be started
+  it is tried again for an hour with the same note, then `retrospective_gave_up` is logged. If the orchestrator stops
+  between the note and the job, that issue gets no retrospective, and never two.
 - **Errors.** If a pass throws, the error is logged and the cycle goes on. If listing issues or jobs, or making the
   token, fails, the error is logged, the cycle ends and the next one runs on schedule. Every GitHub request times
   out after 30 seconds, so a pass can't hang the loop.
@@ -195,7 +208,8 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   `{"event":"no_config"}` and passes no issue until a commit fixes it. A failed read (GitHub error, rate limit, network)
   keeps the last good config, logs `{"event":"config_read_failed","error":…}`, and is tried again on the next cycle.
 - **Output.** Stdout gets one JSON line per event, each with `time`: `cycle_start`; `{issue, report}` per pass;
-  `{issue?, error}` per error (the message only, one line); `cycle_end` with `issues` and `ms`; `rate_limited`; the config events above;
+  `{issue?, error}` per error (the message only, one line); `retrospectives` with a report, `retrospective_started`,
+  `retrospective_finished`, `retrospective_failed`, `retrospective_gave_up`; `cycle_end` with `issues` and `ms`; `rate_limited`; the config events above;
   `stopping`. Tokens and keys are removed from every line, including error messages.
 - **Stopping.** On the first SIGTERM or SIGINT the pass in progress finishes, `stopping` is logged and `run` exits
   with status 0; during a wait it exits at once. A second signal exits at once with status 1.

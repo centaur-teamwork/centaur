@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { assessIssue, jobCode, parseRole, parseWorkflow, readResultComment, readSignedHandoff, readHandoffState, runPass, signHandoff, statusBody, writeHandoff, GitHubError } from "../src/index.js";
+import { assessIssue, NOT_ACCEPTED_PREFIX, jobCode, parseRole, parseWorkflow, readResultComment, readSignedHandoff, readHandoffState, runPass, signHandoff, statusBody, writeHandoff, GitHubError } from "../src/index.js";
 import type { GitHubComment, HandoffState, JobStatus, PassContext, StatusState } from "../src/index.js";
 import { withAuthors } from "../src/assess.js";
 
@@ -174,6 +174,14 @@ describe("the status comment", () => {
     expect(c.edits).toEqual([]);
     expect(c.comments.find((x) => x.id === 11)!.body).toContain("the issue is paused");
     expect(c.comments.find((x) => x.id === 12)!.body).toBe(statusOf("build", 2, 10));
+  });
+
+  test("AC-7: a Not accepted mark from an earlier run does not end the new run's comment", async () => {
+    const marked = { ...result(12, "build", "nope", 10), body: `${NOT_ACCEPTED_PREFIX}:** x\n\n---\n\n${result(12, "build", "nope", 10).body}` };
+    const c = fake([handoff(10, build), status(11, "build", 2, 10, BOT, { kind: "not_accepted", url: "u12" }), marked, status(13, "build", 2, 10)]);
+    await runPass(c, context(jobs()), issue);
+    expect(c.edits).toEqual([]);
+    expect(c.comments.find((x) => x.id === 13)!.body).toBe(statusOf("build", 2, 10));
   });
 
   test("two running comments for one handoff: the older is replaced", async () => {

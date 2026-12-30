@@ -145,12 +145,13 @@ export async function syncStatus(client: GitHubClient, context: PassContext, iss
   };
 
   /** Where the run for handoff `id` stands, worked out from the comments. */
-  const derive = (id: number): StatusState => {
+  const derive = (id: number, after?: number): StatusState => {
     const at = chain.findIndex((h) => h.commentId === id);
     const entry = chain[at]!;
     const role = roleOf(entry.state)!;
     const step = context.workflow.steps[entry.state.step]!;
-    const from = idOf(id) + 1;
+    // Only what came after the status comment itself counts: an earlier run of the same handoff left its own evidence.
+    const from = Math.max(idOf(id), after === undefined ? -1 : idOf(after)) + 1;
     const next = chain[at + 1];
     const window = comments.slice(from, next === undefined ? undefined : idOf(next.commentId));
     const expected: ExpectedResult = { step: entry.state.step, results: Object.keys(step.results), author: { kind: "agent", title: role.title, icon: role.icon } };
@@ -208,7 +209,7 @@ export async function syncStatus(client: GitHubClient, context: PassContext, iss
   const open = all.filter((s) => s.state !== "done" && chain.some((h) => h.commentId === s.handoffId));
   for (const s of open) {
     const newest = open.filter((o) => o.handoffId === s.handoffId).at(-1)!.c.id === s.c.id;
-    let target = derive(s.handoffId);
+    let target = derive(s.handoffId, s.c.id);
     if (target.kind === "running" && !newest) target = { kind: "stopped", why: "replaced" };
     if (target.kind === "running") continue;
     const body = bodyFor(s.handoffId, target);

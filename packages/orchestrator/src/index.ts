@@ -33,7 +33,7 @@ export type { InstallationTokenOptions, TokenPermissions } from "./app-token.js"
 export { createKubeClient, KubeError } from "./kube.js";
 export type { KubeClient, KubeClientOptions, KubeTransport } from "./kube.js";
 export { createJobStarter, agentLimits, FALLBACK_LIMITS } from "./job-starter.js";
-export type { JobStarter, JobStarterOptions, EnsureJobInput } from "./job-starter.js";
+export type { JobStarter, JobStarterOptions, EnsureJobInput, RenewTokenInput } from "./job-starter.js";
 export { jobName } from "./job-resources.js";
 export { createJobControl } from "./job-lifecycle.js";
 export type { JobControl, JobControlOptions, JobRef, JobStatus } from "./job-lifecycle.js";

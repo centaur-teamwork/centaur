@@ -35,7 +35,7 @@ export interface PassContext {
   /** From `checks` in centaur.yaml: how long to wait for checks, and how many failures in a row to send back. */
   checks: { maxWait: string; maxRounds: number };
   /** Starts the agent job for the latest handoff when it is for an agent step. Leave it out to start nothing. */
-  jobs?: Pick<JobStarter, "ensureJob" | "jobStatus" | "stopJobs">;
+  jobs?: Pick<JobStarter, "ensureJob" | "jobStatus" | "stopJobs" | "renewToken">;
   /** The clock; defaults to the real one. For tests. */
   now?: () => Date;
 }
@@ -204,6 +204,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     const latest = assessment.handoff;
     const step = context.workflow.steps[latest.state.step]!;
     const role = Object.hasOwn(context.roles, step.role) ? context.roles[step.role]! : undefined;
+    let running = false;
     if (context.jobs !== undefined && role?.kind === "ai") {
       const at = comments.findIndex((c) => c.id === latest.commentId);
       const endedLine = jobEndedLine(latest.commentId);
@@ -230,6 +231,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
       else if (status.state === "complete" && status.finishedAt !== undefined && (context.now ?? (() => new Date()))().getTime() - status.finishedAt.getTime() >= RESULT_GRACE_MS) {
         reason = "the job finished without posting a result";
       }
+      running = status.state === "running";
       if (reason !== undefined) {
         await client.addLabel(issue, PAUSED_LABEL);
         await client.postComment(
@@ -242,6 +244,10 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     }
     // Also retries a stop that failed when the work moved on.
     await moveOn(latest.commentId, latest.state);
+    // Only a running job (not one that ended or is stopped) gets a new token; a failure is logged and tried again next pass.
+    if (running && context.jobs !== undefined && role?.kind === "ai") {
+      await context.jobs.renewToken({ repository: context.repository, issue, step: latest.state.step, round: latest.state.round, handoffId: latest.commentId, role });
+    }
     return done({ outcome: "nothing", reason: "no_result" });
   }
   if (accepted.name !== "need_input" && hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);

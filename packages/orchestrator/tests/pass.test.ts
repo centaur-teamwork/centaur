@@ -346,7 +346,7 @@ describe("runPass", () => {
     test("the pass that closes the issue stops its jobs", async () => {
       const wf = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8").replace(/next: agent_review/, "next: closed_completed"));
       const stops: unknown[] = [];
-      const jobs = { ensureJob: async () => "exists" as const, jobStatus: async () => ({ state: "running" as const }), stopJobs: async (_i: number, except?: unknown) => { stops.push(except); return [] as string[]; } };
+      const jobs = { ensureJob: async () => "exists" as const, jobStatus: async () => ({ state: "running" as const }), renewToken: async () => "fresh" as const, stopJobs: async (_i: number, except?: unknown) => { stops.push(except); return [] as string[]; } };
       const c = fake(buildDone());
       c.pr = pr();
       c.checks = "passed";
@@ -481,6 +481,7 @@ describe("runPass starting jobs", () => {
       },
       jobStatus: async () => ({ state: "missing" as const }),
       stopJobs: async () => [] as string[],
+      renewToken: async () => { throw new Error("renewToken must not be called here"); },
     };
   }
   const withJobs = (j: ReturnType<typeof jobs>): PassContext => ({ ...ctx, jobs: j });
@@ -594,6 +595,8 @@ describe("runPass ending and stopping jobs", () => {
       ensureJob: async (i: { handoffId: number }) => { f.ensured.push(i.handoffId); return "exists" as const; },
       jobStatus: async (r: Ref) => { f.statusFor.push(r); return f.status; },
       stopJobs: async (_i: number, except?: Ref) => { f.stops.push(except); return [] as string[]; },
+      renewed: [] as Ref[],
+      renewToken: async (i: Ref) => { f.renewed.push(i); return "renewed" as const; },
     };
     return f;
   }
@@ -639,6 +642,17 @@ describe("runPass ending and stopping jobs", () => {
       expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result", job: "exists" });
       expect(c.labels).toEqual([]);
     }
+  });
+
+  test("the token is renewed only while an agent job is running", async () => {
+    for (const status of [{ state: "running" }, { state: "missing" }, { state: "complete", finishedAt: new Date("2026-01-01T00:09:00Z") }, { state: "failed", reason: "x" }] as JobStatus[]) {
+      const j = jobs(status);
+      await runPass(fake([start]), withJobs(j), issue);
+      expect(j.renewed).toEqual(status.state === "running" ? [{ issue, step: "build", round: 2, handoffId: 10, repository: "o/r", role: expect.anything() }] : []);
+    }
+    const person = jobs();
+    await runPass(fake([handoff(10, { step: "maintainer_review", round: 1 })]), withJobs(person), issue);
+    expect(person.renewed).toEqual([]);
   });
 
   test("a result that arrived is accepted even if the job failed", async () => {

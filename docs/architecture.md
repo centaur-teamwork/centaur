@@ -130,7 +130,7 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   completed and no result showed up within 2 minutes) pauses the issue with a note naming the step and the reason
   (`<!-- centaur-job-ended: <handoff comment id> -->`), and the job stops. Centaur never retries on its own. When a
   person removes `centaur:paused`, the pass posts a new handoff for the same step and round, and its new job has fresh
-  limits. Jobs have no `ttlSecondsAfterFinished`. With `--dry-run` the pass prints `stop job <name>` and stops nothing.
+  limits. Jobs have no `ttlSecondsAfterFinished`. A running job's GitHub token is renewed when less than 20 minutes remain, on a pass: the new token and its expiry (the Secret annotation `centaur-token-expires`) are written to the `-git-token` Secret, then the old token is revoked; a failed renewal is logged and tried again on the next pass. With `--dry-run` the pass prints `stop job <name>` and stops nothing.
 - Exit status 1 means an error (one line, never with the token or key); 2 means an unknown command or option.
 
 ## Keeping this page true

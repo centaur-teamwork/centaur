@@ -14,11 +14,19 @@ In order, when the container starts:
    (the network policy takes a few seconds to apply to a new pod). If connections still succeed after 30 seconds,
    it exits with status 1.
 3. **Sets up GitHub access** when `/var/run/centaur/git-token` is readable (see below).
-4. **Writes `$HOME/.pi/agent/models.json`:** the `anthropic` provider pointing at `CENTAUR_AI_PROXY_URL`, with
+4. **Starts a local relay and writes `$HOME/.pi/agent/models.json`.** The relay listens on `127.0.0.1` only and
+   passes Pi's model requests to `CENTAUR_AI_PROXY_URL` unchanged; it keeps only the status and the proxy's JSON
+   `error` field of the last failed request (or "unreachable"). The file has the `anthropic` provider pointing at the relay, with
    `apiKey` set to the reference `$CENTAUR_JOB_KEY`. Pi resolves the reference itself; the key is never written
    to the file.
 5. **Runs Pi:** `pi --print --offline --no-session --no-mcp --provider anthropic --model <model> [--thinking <level>] -- <prompt>`,
-   with output straight to the container's output, and exits with Pi's exit status.
+   with Pi's output straight to the container's output, and exits with Pi's exit status.
+6. **Says why it failed.** When the job ends without success, it writes one line of at most 200 characters to
+   `/dev/termination-log` (the container's termination message), for example
+   `AI proxy refused the request (429: [ai-proxy] this job has reached its spend limit)`. It is built only from the
+   relay's recorded status and error text and from Pi's exit code or signal, never from Pi's output, and it is
+   redacted (GitHub tokens, `sk-` keys, job keys, `Bearer` values, long token-like strings, the job key). A
+   failed write is ignored. A successful run writes nothing.
 
 ## Environment
 

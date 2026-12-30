@@ -6,10 +6,15 @@ import path from "node:path";
 import { DEFAULT_PROBE, networkIsClosed, realProbeDeps } from "./egress-probe.js";
 import { EnvError, readEnv } from "./env.js";
 import { TOKEN_FILE, gitConfigEnv, ghWrapperText } from "./git-access.js";
+import { capLine, failureReason } from "./failure-reason.js";
 import { modelsJsonText, piArgs } from "./pi-config.js";
+import { startRelay, type Relay } from "./proxy-relay.js";
+import { redact } from "./redact.js";
+import { writeTerminationMessage } from "./termination.js";
 
 function fail(message: string): never {
   console.error(`agent-job: ${message}`);
+  writeTerminationMessage(capLine(redact(message, [process.env["CENTAUR_JOB_KEY"] ?? ""])));
   process.exit(1);
 }
 
@@ -50,7 +55,13 @@ async function main(): Promise<void> {
 
   const agentDir = path.join(home, ".pi", "agent");
   mkdirSync(agentDir, { recursive: true });
-  writeFileSync(path.join(agentDir, "models.json"), modelsJsonText(env.aiProxyUrl));
+  let relay: Relay;
+  try {
+    relay = await startRelay({ target: env.aiProxyUrl });
+  } catch {
+    fail("cannot start the local relay");
+  }
+  writeFileSync(path.join(agentDir, "models.json"), modelsJsonText(relay.url));
 
   let prompt: string;
   try {
@@ -63,8 +74,23 @@ async function main(): Promise<void> {
     stdio: "inherit",
     env: childEnv,
   });
-  child.on("error", () => fail("cannot start pi"));
-  child.on("exit", (code, signal) => process.exit(code ?? (signal ? 128 : 1)));
+  let spawnFailed = false;
+  child.on("error", () => {
+    spawnFailed = true;
+    fail("cannot start pi");
+  });
+  for (const sig of ["SIGTERM", "SIGINT"] as const) {
+    process.on(sig, () => {
+      const reason = failureReason({ exitCode: null, signal: sig, outcome: relay.lastOutcome(), secrets: [env.jobKey] });
+      if (reason !== undefined) writeTerminationMessage(reason);
+      child.kill(sig);
+    });
+  }
+  child.on("exit", (code, signal) => {
+    const reason = failureReason({ exitCode: code, signal, spawnFailed, outcome: relay.lastOutcome(), secrets: [env.jobKey] });
+    if (reason !== undefined) writeTerminationMessage(reason);
+    process.exit(code ?? (signal ? 128 : 1));
+  });
 }
 
 void main();

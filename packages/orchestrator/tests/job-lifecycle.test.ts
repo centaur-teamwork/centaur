@@ -187,3 +187,58 @@ describe("retrospective jobs and stopJob", () => {
     expect(k.calls).toEqual([]);
   });
 });
+
+describe("the job's own reason in a failed job's note", () => {
+  const withMessage = (message: unknown, extra: Record<string, unknown> = {}) =>
+    fakeKube({
+      job: job([failedCond("BackoffLimitExceeded")]),
+      pods: [pod({ ...extra, containerStatuses: [{ name: "agent", state: { terminated: { exitCode: 1, reason: "Error", message } } }] })],
+    });
+  const reasonOf = async (k: ReturnType<typeof fakeKube>) =>
+    ((await createJobControl({ kube: k.kube }).jobStatus(ref)) as { reason: string }).reason;
+
+  test("is appended in a code span", async () => {
+    expect(await reasonOf(withMessage("AI proxy refused the request (429: [ai-proxy] this job has reached its spend limit)"))).toBe(
+      "the container `agent` exited with code 1 (Error): `AI proxy refused the request (429: [ai-proxy] this job has reached its spend limit)`",
+    );
+  });
+
+  test.each([undefined, "", "  \n ", 5])("a missing or empty message (%j) leaves the note as before", async (m) => {
+    expect(await reasonOf(withMessage(m))).toBe("the container `agent` exited with code 1 (Error)");
+  });
+
+  test("is cut to 200 characters, on one line, without back-ticks or comment markers", async () => {
+    const r = await reasonOf(withMessage(`a\`b <!-- x --> \n${"word ".repeat(100)}`));
+    const note = r.slice(r.indexOf(": `") + 3, -1);
+    expect(note.length).toBeLessThanOrEqual(201);
+    expect(note).not.toMatch(/[\n`]|<!--|-->/);
+  });
+
+  test.each([
+    "refused ghs_abcdef123456",
+    "x github_pat_11AAAA",
+    "key cj1.abc.def",
+    "key sk-ant-abc",
+    "Authorization: Bearer abc",
+    `long ${"A1b2_".repeat(8)}`,
+  ])("a message with a secret shape (%s) is dropped", async (m) => {
+    expect(await reasonOf(withMessage(m))).toBe("the container `agent` exited with code 1 (Error)");
+  });
+
+  test("never replaces an eviction or an exceeded deadline", async () => {
+    const evicted = fakeKube({
+      job: job([failedCond("X")]),
+      pods: [pod({ reason: "Evicted", message: "out of disk", containerStatuses: [{ name: "agent", state: { terminated: { exitCode: 1, message: "boom" } } }] })],
+    });
+    expect(await reasonOf(evicted)).toBe("the pod was evicted: out of disk");
+    const late = fakeKube({
+      job: job([failedCond("DeadlineExceeded")]),
+      pods: [pod({ containerStatuses: [{ name: "agent", state: { terminated: { exitCode: 143, message: "boom" } } }] })],
+    });
+    expect(await reasonOf(late)).toBe("the run time was used up (`DeadlineExceeded`)");
+  });
+
+  test("with no pod the note still posts", async () => {
+    expect(await reasonOf(fakeKube({ job: job([failedCond("X")]) }))).toContain("its pod has no more detail");
+  });
+});

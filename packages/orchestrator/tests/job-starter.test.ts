@@ -2,7 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { checkJobKey } from "@centaur/ai-proxy/job-key";
-import { agentLimits, createJobStarter, jobCode, parseJobTemplate, parseRole, parseWorkflow } from "../src/index.js";
+import { accessPermissions, agentLimits, createJobStarter, jobCode, parseJobTemplate, parseRole, parseWorkflow } from "../src/index.js";
 import type { AgentRole, EnsureJobInput, KubeClient, KubeObject } from "../src/index.js";
 
 const T = new URL("../../../templates/", import.meta.url);
@@ -318,5 +318,72 @@ describe("token renewal", () => {
     expect(await m.starter.renewToken(ref)).toBe("renewed");
     expect(m.log).toHaveLength(1);
     expect(m.log[0]).not.toContain(OLD);
+  });
+});
+
+describe("retrospective jobs", () => {
+  const retro = { repository: "o/r", issue: 37, noteId: 5500123, prompt: "RETRO PROMPT", model: "claude-test", runTime: "20m", spendUsd: 2 };
+
+  test("AC-7: the Job is named and labelled as a retrospective, with the learning model, no thinking, run time and spend", async () => {
+    const m = make();
+    expect(await m.starter.ensureRetrospective(retro)).toBe("started");
+    const job = m.created["job"] as KubeObject;
+    const meta = job.metadata as { name: string; labels: Record<string, string>; annotations: Record<string, string> };
+    expect(meta.name).toMatch(/^centaur-37-retrospective-r1-/);
+    expect(meta.labels).toMatchObject({ "centaur-step": "retrospective", "centaur-round": "1", "centaur-kind": "retrospective", "centaur-issue": "37" });
+    expect(meta.annotations["centaur-handoff"]).toBe("5500123");
+    expect((job["spec"] as { activeDeadlineSeconds: number }).activeDeadlineSeconds).toBe(1200);
+    const env = JSON.stringify(job);
+    expect(env).toContain("claude-test");
+    expect((m.created["cm"] as KubeObject)["data"]).toEqual({ prompt: "RETRO PROMPT" });
+    const secret = (m.created[`${meta.name}-job-key`] as KubeObject)["stringData"] as { "job-key": string };
+    const checked = checkJobKey(JOB_SECRET, secret["job-key"], Math.floor(NOW.getTime() / 1000));
+    expect(checked).toMatchObject({ spendCents: 200 });
+  });
+
+  test("AC-8: the token asks for comment access only", async () => {
+    const m = make();
+    await m.starter.ensureRetrospective(retro);
+    const req = m.requests.find((r) => r.url.endsWith("/access_tokens"))!;
+    expect(req.body.permissions).toEqual(accessPermissions("comment"));
+    expect(Object.entries(req.body.permissions).filter(([, v]) => v === "write")).toEqual([["issues", "write"]]);
+  });
+
+  test("it is idempotent: a job that exists is not started again", async () => {
+    const m = make({ existing: true });
+    expect(await m.starter.ensureRetrospective(retro)).toBe("exists");
+    expect(m.requests).toEqual([]);
+    expect(m.calls.some((c) => c === "createJob")).toBe(false);
+  });
+
+  test("a dry run says so and creates nothing", async () => {
+    const k = fakeKube();
+    const lines: string[] = [];
+    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, dryRun: (l) => lines.push(l) });
+    await starter.ensureRetrospective(retro);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^start retrospective job centaur-37-retrospective-r1-/);
+    expect(k.calls).toEqual([expect.stringMatching(/^getJob /)]);
+  });
+
+  test("listRetrospectives reads issue and note from the labelled jobs and skips bad ones", async () => {
+    const jobs = [
+      { apiVersion: "batch/v1", kind: "Job", metadata: { name: "a", labels: { "centaur-issue": "37" }, annotations: { "centaur-handoff": "99" } } },
+      { apiVersion: "batch/v1", kind: "Job", metadata: { name: "b", labels: { "centaur-issue": "x" }, annotations: { "centaur-handoff": "99" } } },
+    ];
+    const selectors: string[] = [];
+    const k = fakeKube();
+    const kube = { ...k.kube, listJobs: async (s: string) => { selectors.push(s); return jobs; } } as KubeClient;
+    const log: string[] = [];
+    const starter = createJobStarter({ kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, log: (l) => log.push(l) });
+    expect(await starter.listRetrospectives()).toEqual([{ issue: 37, noteId: 99 }]);
+    expect(selectors).toEqual(["app.kubernetes.io/managed-by=centaur,centaur-kind=retrospective"]);
+    expect(log).toHaveLength(1);
+  });
+
+  test("agent jobs get no centaur-kind label", async () => {
+    const m = make();
+    await m.starter.ensureJob(input);
+    expect(((m.created["job"] as KubeObject).metadata as { labels: object }).labels).not.toHaveProperty("centaur-kind");
   });
 });

@@ -157,3 +157,33 @@ describe("kube getSecret", () => {
     await expect(mk(500, { message: "boom" }).getSecret("s")).rejects.toThrow("getSecret s: status 500: boom");
   });
 });
+
+describe("retrospective jobs and stopJob", () => {
+  test("stopJobs leaves a job labelled centaur-kind=retrospective alone and still stops the others", async () => {
+    const k = fakeKube({ jobs: ["j1"] });
+    const kube = {
+      ...k.kube,
+      listJobs: async () => [obj({ name: "j1", labels: {} }), obj({ name: "retro", labels: { "centaur-kind": "retrospective" } })],
+    } as unknown as KubeClient;
+    expect(await createJobControl({ kube, fetch: fakeFetch().f }).stopJobs(37)).toEqual(["j1"]);
+    expect(k.calls).not.toContain("deleteJob retro");
+    expect(k.calls).toContain("deleteJob j1");
+  });
+
+  test("stopJob revokes the token, then deletes the one job", async () => {
+    const k = fakeKube();
+    const g = fakeFetch();
+    await createJobControl({ kube: k.kube, fetch: g.f }).stopJob(ref);
+    expect(k.calls).toEqual([`getSecret ${NAME}-git-token`, `deleteJob ${NAME}`]);
+    expect(g.requests).toEqual([{ url: "https://api.github.com/installation/token", method: "DELETE", auth: "Bearer ghs_SECRET" }]);
+  });
+
+  test("stopJob throws when the delete fails; a dry run only says so", async () => {
+    await expect(createJobControl({ kube: fakeKube({ failDelete: NAME }).kube, fetch: fakeFetch().f }).stopJob(ref)).rejects.toThrow("delete boom");
+    const k = fakeKube();
+    const lines: string[] = [];
+    await createJobControl({ kube: k.kube, dryRun: (l) => lines.push(l) }).stopJob(ref);
+    expect(lines).toEqual([`stop job ${NAME}`]);
+    expect(k.calls).toEqual([]);
+  });
+});

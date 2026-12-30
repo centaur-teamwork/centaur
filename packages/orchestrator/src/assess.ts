@@ -53,6 +53,17 @@ export type Assessment =
     };
 
 /** Start of the note Centaur puts on a comment it doesn't accept. */
+/** Marks who wrote each comment: the agent App and the orchestrator App are told apart by login (a bot with any other login is neither). */
+export function withAuthors(listed: readonly Omit<IssueComment, "isOrchestrator">[], orchestratorLogin: string, agentLogin: string): IssueComment[] {
+  const orchestrator = orchestratorLogin.toLowerCase();
+  const agent = agentLogin.toLowerCase();
+  return listed.map((c) => ({
+    ...c,
+    isApp: c.isApp && c.author.toLowerCase() === agent,
+    isOrchestrator: c.isApp && c.author.toLowerCase() === orchestrator,
+  }));
+}
+
 export const NOT_ACCEPTED_PREFIX = "⚠️ **Not accepted by Centaur";
 
 function signedState(c: IssueComment, ctx: AssessContext): HandoffState | undefined {

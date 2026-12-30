@@ -1,4 +1,5 @@
 import { isRateLimited } from "./github.js";
+import { KIND_LABEL, RETROSPECTIVE_KIND } from "./job-lifecycle.js";
 import type { KubeObject } from "./job-resources.js";
 
 export const MAX_RATE_LIMIT_WAIT_MS = 15 * 60_000;
@@ -17,6 +18,8 @@ export interface LoopDeps {
   /** Resolves early when the signal aborts. */
   sleep(ms: number, signal: AbortSignal): Promise<void>;
   signal: AbortSignal;
+  /** Runs once at the end of each cycle that had a config, after the passes (see retrospective.ts). */
+  retrospectives?: () => Promise<unknown>;
   log(record: Record<string, unknown>): void;
 }
 
@@ -38,6 +41,11 @@ function issueOfJob(job: KubeObject): number | undefined {
   const value = meta?.labels?.["centaur-issue"];
   if (typeof value !== "string" || !/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value))) return undefined;
   return Number(value);
+}
+
+function isRetrospective(job: KubeObject): boolean {
+  const meta = job["metadata"] as { labels?: Record<string, unknown> } | undefined;
+  return meta?.labels?.[KIND_LABEL] === RETROSPECTIVE_KIND;
 }
 
 function jobNameOf(job: KubeObject): string {
@@ -74,6 +82,7 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
       const issues = new Set<number>();
       for (const label of labels) for (const n of await deps.listIssuesWithLabel(label)) issues.add(n);
       for (const job of await deps.listJobs()) {
+        if (isRetrospective(job)) continue;
         const n = issueOfJob(job);
         if (n === undefined) log({ error: `job ${jobNameOf(job)} has no valid centaur-issue label; skipped` });
         else issues.add(n);
@@ -93,6 +102,17 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
         }
       }
       if (waitMs > 0) log({ event: "rate_limited", waitMs });
+      if (deps.retrospectives !== undefined && waitMs === 0 && !deps.signal.aborted) {
+        try {
+          log({ event: "retrospectives", report: await deps.retrospectives() });
+        } catch (e) {
+          log({ error: message(e) });
+          if (isRateLimited(e)) {
+            waitMs = Math.max(waitMs, rateLimitWaitMs(e, deps.now()));
+            log({ event: "rate_limited", waitMs });
+          }
+        }
+      }
     } catch (e) {
       if (e instanceof NoConfig) {
         // already logged

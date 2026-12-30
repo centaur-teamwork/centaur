@@ -54,6 +54,7 @@ function fake(comments: GitHubComment[]) {
     async findPullRequest(): Promise<PullRequestInfo | undefined> { return undefined; },
     async getChecks(): Promise<ChecksResult> { return "none"; },
     async listOpenIssuesWithLabel(): Promise<number[]> { return []; },
+    async listClosedIssuesSince() { return []; },
   };
   return f satisfies GitHubClient & object;
 }
@@ -203,7 +204,7 @@ describe("cli: starting jobs", () => {
       createKube: (o) => { seen.kubeOptions = o; return {} as KubeClient; },
       createJobStarter: (o) => {
         seen.options = o;
-        return { ensureJob: async (i) => { ensured.push(i); return "started" as const; }, jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], renewToken: async () => "fresh" as const };
+        return { ensureJob: async (i) => { ensured.push(i); return "started" as const; }, jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], stopJob: async () => {}, ensureRetrospective: async () => "started" as const, listRetrospectives: async () => [], renewToken: async () => "fresh" as const };
       },
     };
     return { seen, ensured, extra };
@@ -264,7 +265,7 @@ describe("cli: starting jobs", () => {
 
   test("an error holding the App key or the job-key secret is printed without them", async () => {
     const h = harness();
-    h.extra.createJobStarter = () => ({ jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], renewToken: async () => "fresh" as const, ensureJob: async () => { throw new Error(`failed ${APP_KEY.trim()} and ${JOB_SECRET}`); } });
+    h.extra.createJobStarter = () => ({ jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], stopJob: async () => {}, ensureRetrospective: async () => "started" as const, listRetrospectives: async () => [], renewToken: async () => "fresh" as const, ensureJob: async () => { throw new Error(`failed ${APP_KEY.trim()} and ${JOB_SECRET}`); } });
     const r = await go(fake(handoffComments()), jobEnv, h);
     expect(r.code).toBe(1);
     const text = r.err.join("\n");
@@ -336,6 +337,56 @@ describe("cli run", () => {
     expect(asked).not.toContain("centaur:paused");
     expect(r.selectors).toEqual(["app.kubernetes.io/managed-by=centaur"]);
     expect(lines(r).find((l) => l["issue"] === issue)).toBeDefined();
+  });
+
+  describe("retrospectives", () => {
+    const jobEnv = { CENTAUR_AGENT_IMAGE: "img:1", CENTAUR_JOB_TEMPLATE: "/tpl", CENTAUR_AGENT_APP_ID: "123", CENTAUR_AGENT_KEY_FILE: "/ak", CENTAUR_JOB_KEY_SECRET_FILE: "/jk" };
+    const texts: Record<string, string> = {
+      "/orch.pem": orchKey,
+      "/ak": "-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n",
+      "/jk": "cd".repeat(32),
+      "/tpl": readFileSync(new URL("../../../deploy/agent-job/job.yaml", import.meta.url), "utf8"),
+    };
+    const readAny = async (p: string): Promise<Uint8Array> => (p === "/k" ? key : p in texts ? Buffer.from(texts[p]!) : readFile(p));
+    const closedClient = () => {
+      const c = fake(handoffComments());
+      const asked: Date[] = [];
+      (c as GitHubClient).listClosedIssuesSince = async (since) => { asked.push(since); return [{ number: issue, closedAt: "2025-12-31T20:00:00Z", labels: ["centaur:build"] }]; };
+      return { c, asked };
+    };
+
+    test("with jobs on, a cycle starts the retrospective of a closed issue, once", async () => {
+      const { c, asked } = closedClient();
+      const ensured: Record<string, unknown>[] = [];
+      const r = await runCmd({
+        client: c,
+        cycles: 2,
+        env: jobEnv,
+        extra: {
+          readFile: readAny,
+          createJobStarter: () => ({
+            ensureJob: async () => "started" as const, jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], stopJob: async () => {},
+            ensureRetrospective: async (i) => { ensured.push(i as unknown as Record<string, unknown>); return "started" as const; },
+            listRetrospectives: async () => [], renewToken: async () => "fresh" as const,
+          }),
+        },
+      });
+      expect(r.code).toBe(0);
+      expect(asked).toHaveLength(2);
+      expect(ensured).toHaveLength(1);
+      expect(ensured[0]).toMatchObject({ repository: repo, issue, model: cfg.settings.learning.model });
+      expect(String(ensured[0]!["prompt"])).toContain(`Issue #${issue} in ${repo}`);
+      expect(c.comments.filter((x) => x.body.includes("centaur-retrospective: started"))).toHaveLength(1);
+      expect(lines(r).filter((l) => l["event"] === "retrospective_started")).toHaveLength(1);
+    });
+
+    test("with jobs off, closed issues are not even listed and no note is posted", async () => {
+      const { c, asked } = closedClient();
+      const r = await runCmd({ client: c });
+      expect(r.code).toBe(0);
+      expect(asked).toEqual([]);
+      expect(c.comments.some((x) => x.body.includes("centaur-retrospective"))).toBe(false);
+    });
   });
 
   test("AC-2: --interval is used; bad or low values, missing options and --dry-run give status 2 and run no cycle", async () => {
@@ -516,7 +567,7 @@ describe("cli: config from GitHub (no --config)", () => {
       createKube: () => ({}) as KubeClient,
       createJobStarter: (o) => {
         preamble = o.preamble;
-        return { ensureJob: async () => "started" as const, jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], renewToken: async () => "fresh" as const };
+        return { ensureJob: async () => "started" as const, jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], stopJob: async () => {}, ensureRetrospective: async () => "started" as const, listRetrospectives: async () => [], renewToken: async () => "fresh" as const };
       },
     });
     expect(res.code).toBe(0);

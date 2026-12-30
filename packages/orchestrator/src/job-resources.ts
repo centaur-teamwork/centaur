@@ -42,6 +42,8 @@ export interface JobInput {
   prompt: string;
   jobKey: string;
   gitToken: string;
+  /** Marks the job as a retrospective: it gets the label `centaur-kind: retrospective`, which the issue passes leave alone. */
+  kind?: "retrospective";
 }
 
 export interface KubeObject extends Obj {
@@ -195,6 +197,7 @@ export function jobResources(template: JobTemplate, input: JobInput): JobResourc
     "centaur-issue": String(input.issue),
     "centaur-step": stepLabel,
     "centaur-round": String(input.round),
+    ...(input.kind !== undefined ? { "centaur-kind": input.kind } : {}),
   };
 
   const job = substitute(structuredClone(template.job), {

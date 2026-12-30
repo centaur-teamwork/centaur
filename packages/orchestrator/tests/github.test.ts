@@ -311,3 +311,22 @@ describe("errors and listOpenIssuesWithLabel", () => {
     await expect(client.listOpenIssuesWithLabel("x".repeat(101))).rejects.toThrow();
   });
 });
+
+describe("listClosedIssuesSince", () => {
+  test("asks for closed issues updated since, follows pages, drops pull requests, orders by close time", async () => {
+    const { calls, client } = fake([
+      { body: [{ number: 9, closed_at: "2026-01-03T00:00:00Z", labels: [{ name: "centaur:build" }, "x"] }, { number: 4, pull_request: {}, closed_at: "2026-01-02T00:00:00Z" }], link: `<${BASE}/issues?page=2>; rel="next"` },
+      { body: [{ number: 5, closed_at: "2026-01-01T00:00:00Z" }, { number: 6, closed_at: null }] },
+    ]);
+    expect(await client.listClosedIssuesSince(new Date("2026-01-01T00:00:00Z"))).toEqual([
+      { number: 5, closedAt: "2026-01-01T00:00:00Z", labels: [] },
+      { number: 9, closedAt: "2026-01-03T00:00:00Z", labels: ["centaur:build", "x"] },
+    ]);
+    expect(calls[0]!.url).toBe(`${BASE}/issues?state=closed&since=2026-01-01T00%3A00%3A00.000Z&sort=updated&direction=desc&per_page=100`);
+    expect(calls[1]!.url).toBe(`${BASE}/issues?page=2`);
+  });
+
+  test("rejects an invalid date", async () => {
+    await expect(fake([]).client.listClosedIssuesSince(new Date("nope"))).rejects.toThrow();
+  });
+});

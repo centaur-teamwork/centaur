@@ -18,6 +18,7 @@ import { createJobStarter } from "./job-starter.js";
 import type { JobStarter, JobStarterOptions } from "./job-starter.js";
 import { createKubeClient } from "./kube.js";
 import type { KubeClient } from "./kube.js";
+import { createRetrospectives } from "./retrospective.js";
 import { runPass } from "./pass.js";
 import type { PassContext } from "./pass.js";
 import { stepLabel } from "./entry.js";
@@ -43,6 +44,7 @@ export interface CliIo {
 
 /** Centaur's own preamble, next to the packages (the same place from `src` and from `dist`). */
 const DEFAULT_PREAMBLE = new URL("../../../prompts/preamble.md", import.meta.url);
+const RETROSPECTIVE_PROMPT = new URL("../../../prompts/retrospective.md", import.meta.url);
 
 const USAGE = `Usage: centaur-orchestrator pass <issue> --repo <owner/name> [--config <dir>] [--dry-run]
        centaur-orchestrator run --repo <owner/name> [--config <dir>] [--interval <n>s|m|h|d]
@@ -52,7 +54,8 @@ const USAGE = `Usage: centaur-orchestrator pass <issue> --repo <owner/name> [--c
 
 pass: runs one pass over one issue.
 run:  runs a pass over every issue with a step label, and every issue with an agent job, every --interval
-      (default 1m, at least 15s), until stopped (SIGTERM or SIGINT; a second signal exits at once).
+      (default 1m, at least 15s). When jobs are on, each cycle also starts the retrospective of each issue closed
+      since the last one (see learning in centaur.yaml). Runs until stopped (SIGTERM or SIGINT; a second signal exits at once).
       It makes its own installation tokens and prints one JSON line per event.
 
 Environment:
@@ -201,10 +204,11 @@ async function runCommand(
       if (cached?.token !== t) cached = { token: t, client: io.createClient({ token: t, repository: repo! }) };
       return cached.client;
     };
-    const activate = (c: ConfigDir): { source: ConfigDir; context: PassContext; stepLabels: string[] } => {
+    const activate = (c: ConfigDir): { source: ConfigDir; context: PassContext; stepLabels: string[]; jobs: JobStarter | undefined } => {
       const jobs = makeJobs?.(c);
       return {
         source: c,
+        jobs,
         context: {
           key,
           repository: repo!,
@@ -239,6 +243,17 @@ async function runCommand(
           })
         : undefined;
 
+    // Retrospectives need jobs: a note without a job could never be followed by one.
+    const retros =
+      makeJobs !== undefined
+        ? createRetrospectives({
+            client: clientFor,
+            prompt: Buffer.from(await io.readFile(fileURLToPath(RETROSPECTIVE_PROMPT))).toString("utf8"),
+            now: () => io.now(),
+            log: (record) => line({ time: io.now().toISOString(), ...record }),
+          })
+        : undefined;
+
     const abort = new AbortController();
     let signals = 0;
     const off = io.onSignal(() => {
@@ -264,6 +279,15 @@ async function runCommand(
         listIssuesWithLabel: async (label) => (await clientFor()).listOpenIssuesWithLabel(label),
         listJobs: () => kube.listJobs("app.kubernetes.io/managed-by=centaur"),
         pass: async (issue) => runPass(await clientFor(), active!.context, issue),
+        ...(retros !== undefined
+          ? {
+              retrospectives: async () => {
+                const a = active!;
+                if (a.jobs === undefined) return undefined;
+                return retros.runCycle({ context: a.context, stepLabels: a.stepLabels, learning: a.source.settings.learning, jobs: a.jobs });
+              },
+            }
+          : {}),
         now: () => io.now(),
         sleep: (ms, signal) => io.sleep(ms, signal),
         signal: abort.signal,
@@ -305,6 +329,7 @@ function dryRun(client: GitHubClient, print: (line: string) => void): GitHubClie
     findPullRequest: (branch) => client.findPullRequest(branch),
     getChecks: (sha) => client.getChecks(sha),
     listOpenIssuesWithLabel: (label) => client.listOpenIssuesWithLabel(label),
+    listClosedIssuesSince: (since) => client.listClosedIssuesSince(since),
     async closeIssue(issue, reason) {
       print(`close #${issue} as ${reason}`);
     },

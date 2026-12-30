@@ -374,3 +374,49 @@ describe("runLoop prepare (config reload)", () => {
     expect(passed).toEqual([4]);
   });
 });
+
+describe("runLoop retrospectives", () => {
+  const retro = (n: string): KubeObject => ({ apiVersion: "batch/v1", kind: "Job", metadata: { name: "r", labels: { "centaur-issue": n, "centaur-kind": "retrospective" } } }) as KubeObject;
+
+  test("a retrospective job does not make a pass", async () => {
+    const passed: number[] = [];
+    const h = harness({ listJobs: async () => [retro("7"), job("8")], pass: async (n) => { passed.push(n); } });
+    await h.run();
+    expect(passed).toEqual([8]);
+    expect(h.logs.some((l) => typeof l["error"] === "string")).toBe(false);
+  });
+
+  test("retrospectives run once per cycle, after the passes, and the report is logged", async () => {
+    const order: string[] = [];
+    const h = harness({
+      cycles: 2,
+      listIssuesWithLabel: async (l) => (l === "centaur:build" ? [3] : []),
+      pass: async (n) => { order.push(`pass ${n}`); },
+      retrospectives: async () => { order.push("retro"); return { started: [1] }; },
+    });
+    await h.run();
+    expect(order).toEqual(["pass 3", "retro", "pass 3", "retro"]);
+    expect(h.logs.find((l) => l["event"] === "retrospectives")).toMatchObject({ report: { started: [1] } });
+  });
+
+  test("not on a cycle without a config", async () => {
+    let calls = 0;
+    const h = harness({ prepare: async () => false, retrospectives: async () => { calls++; } });
+    await h.run();
+    expect(calls).toBe(0);
+  });
+
+  test("an error is logged and the next cycle runs", async () => {
+    let calls = 0;
+    const h = harness({ cycles: 2, retrospectives: async () => { calls++; throw new Error("boom"); } });
+    await h.run();
+    expect(calls).toBe(2);
+    expect(h.logs.filter((l) => l["error"] === "boom")).toHaveLength(2);
+  });
+
+  test("a rate limit sets the wait", async () => {
+    const h = harness({ retrospectives: async () => { throw rl({ retryAfterSeconds: 120 }); } });
+    await h.run();
+    expect(h.sleeps).toEqual([120_000]);
+  });
+});

@@ -4,6 +4,8 @@ import type { TokenPermissions } from "./app-token.js";
 import { buildAgentPrompt } from "./agent-prompt.js";
 import { durationMs } from "./duration.js";
 import { jobCode } from "./job-code.js";
+import { createJobControl } from "./job-lifecycle.js";
+import type { JobControl } from "./job-lifecycle.js";
 import { jobName, jobResources } from "./job-resources.js";
 import type { JobResources, JobTemplate, KubeObject } from "./job-resources.js";
 import type { KubeClient } from "./kube.js";
@@ -34,7 +36,7 @@ export interface EnsureJobInput {
 }
 
 /** Makes sure the job for a handoff exists. */
-export interface JobStarter {
+export interface JobStarter extends JobControl {
   ensureJob(input: EnsureJobInput): Promise<"started" | "exists">;
 }
 
@@ -58,6 +60,8 @@ export interface JobStarterOptions {
   now?: () => Date;
   /** Dry run: say what would start through this function; make no token and create nothing. */
   dryRun?: (line: string) => void;
+  /** Where log lines go (they never hold a token); defaults to stderr. */
+  log?: (line: string) => void;
 }
 
 /** The limits for a role: its own, then `defaults.agent`, then the built-in fallback. */
@@ -80,7 +84,9 @@ function owned(r: JobResources): ["ConfigMap" | "Secret", string][] {
 
 export function createJobStarter(opts: JobStarterOptions): JobStarter {
   const now = opts.now ?? (() => new Date());
+  const control = createJobControl({ kube: opts.kube, ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}), ...(opts.log !== undefined ? { log: opts.log } : {}), ...(opts.dryRun !== undefined ? { dryRun: opts.dryRun } : {}) });
   return {
+    ...control,
     async ensureJob(input) {
       if (opts.dryRun !== undefined && input.handoffId === 0) {
         // A dry run posts no handoff, so the new handoff has no ID and the job has no name yet.

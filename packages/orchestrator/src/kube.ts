@@ -27,6 +27,7 @@ export interface KubeClient {
   createSecret(obj: KubeObject): Promise<KubeObject>;
   createJob(obj: KubeObject): Promise<KubeObject>;
   getJob(name: string): Promise<KubeObject | undefined>;
+  getSecret(name: string): Promise<KubeObject | undefined>;
   listJobs(labelSelector: string): Promise<KubeObject[]>;
   listPods(labelSelector: string): Promise<KubeObject[]>;
   replaceSecretData(name: string, stringData: Record<string, string>): Promise<void>;
@@ -174,6 +175,11 @@ export function createKubeClient(opts: KubeClientOptions = {}): KubeClient {
     async getJob(name) {
       const what = `getJob ${name}`;
       const res = await call(what, "GET", `${batch}/jobs/${seg(name)}`, undefined, undefined, [404]);
+      return res.status === 404 ? undefined : asObject(what, res.json);
+    },
+    async getSecret(name) {
+      const what = `getSecret ${name}`;
+      const res = await call(what, "GET", `${core}/secrets/${seg(name)}`, undefined, undefined, [404]);
       return res.status === 404 ? undefined : asObject(what, res.json);
     },
     listJobs: (selector) => list("listJobs", `${batch}/jobs`, selector),

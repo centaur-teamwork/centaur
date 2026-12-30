@@ -114,11 +114,12 @@ describe("deploy manifests", () => {
     const volume = (name: string) => (spec["volumes"] as Obj[]).find((v) => v["name"] === name)!;
     const sizeOf = (name: string) => bytes(volume(name)["emptyDir"]["sizeLimit"]);
 
-    it("is a Job that runs once, with a deadline and cleanup", () => {
+    it("is a Job that runs once, with a deadline and no automatic cleanup", () => {
       expect(job["kind"]).toBe("Job");
       expect(job["spec"]["backoffLimit"]).toBe(0);
       expect(job["spec"]["activeDeadlineSeconds"]).toBeGreaterThan(0);
-      expect(job["spec"]["ttlSecondsAfterFinished"]).toBeGreaterThan(0);
+      // Centaur deletes its jobs itself, after posting the result or the note that ended them.
+      expect(job["spec"]).not.toHaveProperty("ttlSecondsAfterFinished");
       expect(spec["enableServiceLinks"]).toBe(false);
       expect(job["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]).toBe("centaur-agent-job");
     });

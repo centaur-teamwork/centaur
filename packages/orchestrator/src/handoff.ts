@@ -32,6 +32,8 @@ export interface HandoffInput {
   people?: readonly string[];
   /** The pull request whose checks failed; adds the `Checks failed` line. */
   checks?: { pr: number; head: string };
+  /** The step starts again after its job ended without a result; adds a line saying so. */
+  restarted?: boolean;
 }
 
 const STATE_LINE = /^<!-- centaur-state: (.*) -->$/;
@@ -79,6 +81,7 @@ export function writeHandoff(input: HandoffInput): string {
     if (state.result_url === undefined) throw new Error("An answer URL needs the result URL.");
     out.splice(out.length - 1, 0, `Answer: ${state.answer_url}`);
   }
+  if (input.restarted === true) out.splice(out.length - 1, 0, "The job ended without a result. The step starts again with fresh limits.");
   out.push(start, "");
   if (role.kind === "human") {
     for (const [name, result] of Object.entries(step.results)) {

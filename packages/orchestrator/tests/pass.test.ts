@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   jobCode, parseRole, parseWorkflow, readHandoffState, readSignedHandoff, runPass, signHandoff, writeHandoff,
 } from "../src/index.js";
-import type { ChecksResult, PullRequestInfo, Permission, GitHubClient, GitHubComment, HandoffState, PassContext } from "../src/index.js";
+import type { ChecksResult, PullRequestInfo, Permission, GitHubClient, GitHubComment, HandoffState, JobStatus, PassContext } from "../src/index.js";
 
 const T = new URL("../../../templates/", import.meta.url);
 const workflow = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8"));
@@ -467,6 +467,8 @@ describe("runPass starting jobs", () => {
         calls.push({ step: i.step, round: i.round, handoffId: i.handoffId, role: i.role.name, pullRequest: i.pullRequest });
         return answer;
       },
+      jobStatus: async () => ({ state: "missing" as const }),
+      stopJobs: async () => [] as string[],
     };
   }
   const withJobs = (j: ReturnType<typeof jobs>): PassContext => ({ ...ctx, jobs: j });
@@ -562,9 +564,164 @@ describe("runPass starting jobs", () => {
 
   test("a failing starter makes the pass fail, and the next pass tries again", async () => {
     let n = 0;
-    const bad = { ensureJob: async () => { if (n++ === 0) throw new Error("kube down"); return "started" as const; } };
+    const bad = { ...jobs(), ensureJob: async () => { if (n++ === 0) throw new Error("kube down"); return "started" as const; } };
     const c = fake([handoff(10, { step: "build", round: 1 })]);
     await expect(runPass(c, { ...ctx, jobs: bad }, issue)).rejects.toThrow("kube down");
     expect(await runPass(c, { ...ctx, jobs: bad }, issue)).toMatchObject({ job: "started" });
+  });
+});
+
+describe("runPass ending and stopping jobs", () => {
+  type Ref = { issue: number; step: string; round: number; handoffId: number };
+  function jobs(status: JobStatus = { state: "running" }) {
+    const f = {
+      status,
+      ensured: [] as number[],
+      stops: [] as (Ref | undefined)[],
+      statusFor: [] as Ref[],
+      ensureJob: async (i: { handoffId: number }) => { f.ensured.push(i.handoffId); return "exists" as const; },
+      jobStatus: async (r: Ref) => { f.statusFor.push(r); return f.status; },
+      stopJobs: async (_i: number, except?: Ref) => { f.stops.push(except); return [] as string[]; },
+    };
+    return f;
+  }
+  const withJobs = (j: ReturnType<typeof jobs>, now = "2026-01-01T00:10:00Z"): PassContext => ({ ...ctx, jobs: j, now: () => new Date(now) });
+  const endedNote = (id: number, handoffId: number): GitHubComment => ({
+    id, url: `u${id}`, author: ORCH, isApp: true, createdAt: T0, body: `🧭 Centaur · paused\n\nnote\n\n<!-- centaur-job-ended: ${handoffId} -->`,
+  });
+  const start = handoff(10, { step: "build", round: 2 });
+
+  test("a failed job pauses the issue, posts a note with the reason, and stops the job", async () => {
+    const j = jobs({ state: "failed", reason: "the run time was used up (`DeadlineExceeded`)" });
+    const c = fake([start]);
+    const r = await runPass(c, withJobs(j), issue);
+    expect(r).toMatchObject({ outcome: "job_ended", commentId: 10 });
+    expect(c.labels).toEqual(["centaur:paused"]);
+    const note = c.comments[1]!.body;
+    expect(note).toContain("`build`");
+    expect(note).toContain("the run time was used up");
+    expect(note).toContain("Removing `centaur:paused` starts the step again with fresh limits");
+    expect(note.trim().endsWith("<!-- centaur-job-ended: 10 -->")).toBe(true);
+    expect(j.stops).toEqual([undefined]);
+    expect(j.ensured).toEqual([]);
+    expect(j.statusFor).toEqual([{ issue, step: "build", round: 2, handoffId: 10 }]);
+  });
+
+  test("a job that completed without a result: nothing within 2 minutes, a pause after", async () => {
+    const j = jobs({ state: "complete", finishedAt: new Date("2026-01-01T00:09:00Z") });
+    const c = fake([start]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+    expect(c.labels).toEqual([]);
+    expect(c.comments).toHaveLength(1);
+    expect(j.stops).toEqual([]);
+    expect(await runPass(c, withJobs(j, "2026-01-01T00:11:00Z"), issue)).toMatchObject({ outcome: "job_ended" });
+    expect(c.labels).toEqual(["centaur:paused"]);
+    expect(c.comments[1]!.body).toContain("finished without posting a result");
+    expect(j.stops).toEqual([undefined]);
+  });
+
+  test("a running or missing job is not ended", async () => {
+    for (const status of [{ state: "running" }, { state: "missing" }] as JobStatus[]) {
+      const j = jobs(status);
+      const c = fake([start]);
+      expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result", job: "exists" });
+      expect(c.labels).toEqual([]);
+    }
+  });
+
+  test("a result that arrived is accepted even if the job failed", async () => {
+    const j = jobs({ state: "failed", reason: "x" });
+    const c = fake([start, agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "handoff" });
+    expect(j.statusFor).toEqual([]);
+  });
+
+  test("a person's step has no job to end", async () => {
+    const j = jobs({ state: "failed", reason: "x" });
+    const c = fake([handoff(10, { step: "maintainer_review", round: 1 })]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+    expect(j.statusFor).toEqual([]);
+  });
+
+  test("a note by someone else doesn't count; after a note and an unpause, the same step starts again", async () => {
+    const forged = human(11, "mallory", "<!-- centaur-job-ended: 10 -->");
+    const j = jobs({ state: "running" });
+    const c = fake([start, forged]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+    expect(c.comments).toHaveLength(2);
+
+    const c2 = fake([{ ...start, id: 10 }, endedNote(11, 10)]);
+    const j2 = jobs({ state: "failed", reason: "should not be asked" });
+    const r = await runPass(c2, withJobs(j2), issue);
+    expect(r).toMatchObject({ outcome: "handoff", commentId: 1000 });
+    const body = c2.comments[2]!.body;
+    expect(body).toContain("Step `build` starts (round 2)");
+    expect(body).toContain("starts again with fresh limits");
+    expect(body).toContain('"previous":10');
+    expect(j2.statusFor).toEqual([]);
+    expect(j2.stops).toEqual([{ issue, step: "build", round: 2, handoffId: 1000 }]);
+    expect(j2.ensured).toEqual([1000]);
+    // the new handoff has no note yet: the next pass looks at the new job
+    const j3 = jobs({ state: "running" });
+    expect(await runPass(c2, withJobs(j3), issue)).toMatchObject({ outcome: "nothing", job: "exists" });
+    expect(j3.statusFor).toEqual([{ issue, step: "build", round: 2, handoffId: 1000 }]);
+  });
+
+  test("while the note is there and the issue is paused, nothing starts and the jobs stop", async () => {
+    const j = jobs();
+    const c = fake([start, endedNote(11, 10)], "open", ["centaur:paused"]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
+    expect(c.comments).toHaveLength(2);
+    expect(j.ensured).toEqual([]);
+    expect(j.stops).toEqual([undefined]);
+  });
+
+  test("an accepted result stops the previous job when the next handoff is posted", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "handoff", commentId: 1000 });
+    expect(j.stops).toEqual([{ issue, step: "agent_review", round: 1, handoffId: 1000 }]);
+  });
+
+  test("an accepted result for a person's step stops the previous job too", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "agent_review", round: 1 }), agent(11, "Reviewer", "agent_review", "/review_passed", code(10))]);
+    const r = await runPass(c, withJobs(j), issue);
+    expect(r).toMatchObject({ outcome: "handoff" });
+    expect(j.stops).toHaveLength(1);
+  });
+
+  test("a pause by a person stops jobs, and so does a close", async () => {
+    for (const [state, labels] of [["open", ["centaur:paused"]], ["closed", []]] as const) {
+      const j = jobs();
+      await runPass(fake([start], state, [...labels]), withJobs(j), issue);
+      expect(j.stops).toEqual([undefined]);
+    }
+  });
+
+  test("a pause by the pass stops jobs", async () => {
+    const j = jobs();
+    const c = fake([start, agent(11, "Developer", "build", "/pr_ready", "0".repeat(32))]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "paused" });
+    expect(j.stops).toEqual([undefined]);
+  });
+
+  test("a late result from the old job isn't accepted after the step started again", async () => {
+    const j = jobs();
+    const c = fake([start, endedNote(11, 10)]);
+    await runPass(c, withJobs(j), issue); // posts handoff 1000
+    c.comments.push(agent(12, "Developer", "build", "/pr_ready", code(10)));
+    const r = await runPass(c, withJobs(j), issue);
+    expect(r).toMatchObject({ outcome: "nothing", reason: "no_result", marked: [12] });
+    expect(c.comments.find((x) => x.id === 12)!.body).toContain("its result came too late");
+    // the new job's own result counts
+    c.comments.push(agent(13, "Developer", "build", "/pr_ready", code(1000)));
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "handoff" });
+  });
+
+  test("a failing stop makes the pass fail so the next pass tries again", async () => {
+    const j = jobs();
+    j.stopJobs = async () => { throw new Error("kube down"); };
+    await expect(runPass(fake([start], "closed"), withJobs(j), issue)).rejects.toThrow("kube down");
   });
 });

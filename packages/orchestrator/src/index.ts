@@ -28,3 +28,5 @@ export { loadConfigDir, ConfigDirError } from "./config-dir.js";
 export type { ConfigDir } from "./config-dir.js";
 export { parseJobTemplate, jobResources, withOwner, JobResourcesError, REQUIRED_PLACEHOLDERS } from "./job-resources.js";
 export type { JobTemplate, JobInput, JobResources, KubeObject } from "./job-resources.js";
+export { appJwt, installationToken, accessPermissions, revokeToken } from "./app-token.js";
+export type { InstallationTokenOptions, TokenPermissions } from "./app-token.js";

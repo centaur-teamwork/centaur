@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: centaur-egress-proxy
+  labels:
+    app.kubernetes.io/name: centaur-egress-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: centaur-egress-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: centaur-egress-proxy
+    spec:
+      serviceAccountName: centaur-egress-proxy
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: egress-proxy
+          # Override with a Kustomize `images:` entry (see deploy/kustomization.yaml).
+          image: centaur-egress-proxy:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: proxy
+              containerPort: 3128
+          env:
+            - name: CENTAUR_PORT
+              value: "3128"
+            - name: CENTAUR_ALLOWED_HOSTS_FILE
+              value: /etc/centaur/egress/allowed-hosts
+          volumeMounts:
+            - name: allowlist
+              mountPath: /etc/centaur/egress
+              readOnly: true
+          readinessProbe:
+            httpGet: { path: /healthz, port: proxy }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: proxy }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: allowlist
+          configMap:
+            name: centaur-egress-allowlist

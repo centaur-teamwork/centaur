@@ -1,0 +1,24 @@
+# Non-secret settings. UPSTREAM_API_KEY and JOB_KEY_SECRET come from the Secret
+# `centaur-ai-proxy`, which is not part of these manifests (see deploy/README.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: centaur-ai-proxy
+data:
+  UPSTREAM_URL: "https://api.anthropic.com"
+  UPSTREAM_AUTH: "x-api-key"
+  # Gateway form (for example OpenRouter): use the gateway's base URL, bearer auth, and
+  # MODEL_MAP to translate model names:
+  #   UPSTREAM_URL: "https://openrouter.ai/api"
+  #   UPSTREAM_AUTH: "bearer"
+  #   MODEL_MAP: "claude-sonnet-5-5=anthropic/claude-sonnet-5.5"
+  ALLOWED_MODELS: "claude-sonnet-5-5"
+  # US dollars per million tokens, input/output. Every allowed model needs a price.
+  MODEL_PRICES: "claude-sonnet-5-5=3/15"
+  MAX_REQUESTS_PER_JOB: "500"
+  HOURLY_TOKEN_BUDGET: "5000000"
+  MAX_TOKENS_CAP: "32000"
+  MAX_BODY_BYTES: "10485760"
+  UPSTREAM_TIMEOUT_MS: "600000"
+  UPSTREAM_IDLE_TIMEOUT_MS: "120000"
+  PORT: "8080"

@@ -1,0 +1,101 @@
+# Template for one agent job. The orchestrator replaces these placeholders (all quoted "${...}"):
+#   ${JOB_NAME}          name of the Job (and the pod label)
+#   ${IMAGE}             the agent job image, e.g. centaur-agent-job:dev
+#   ${PROMPT_CONFIGMAP}  ConfigMap with the prompt text under the key `prompt`
+#   ${MODEL}             model id, e.g. claude-sonnet-5-5
+#   ${THINKING}          thinking level (off, minimal, low, medium, high, xhigh, max), or "" for Pi's default
+#   ${JOB_KEY_SECRET}    Secret with the signed job key under the key `job-key`
+# Fixed, not placeholders: the Secret `centaur-github-token` (key `git-token`) is mounted at /var/run/centaur.
+# This file is not in deploy/kustomization.yaml: it is not applied as it is.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: "${JOB_NAME}"
+  namespace: centaur
+  labels:
+    app.kubernetes.io/name: centaur-agent-job
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: centaur-agent-job
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: "${IMAGE}"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: CENTAUR_PROMPT_FILE
+              value: /etc/centaur/prompt/prompt
+            - name: CENTAUR_MODEL
+              value: "${MODEL}"
+            - name: CENTAUR_THINKING
+              value: "${THINKING}"
+            - name: CENTAUR_AI_PROXY_URL
+              value: http://centaur-ai-proxy:8080
+            - name: CENTAUR_JOB_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "${JOB_KEY_SECRET}"
+                  key: job-key
+            - name: HTTPS_PROXY
+              value: http://centaur-egress-proxy:3128
+            - name: HTTP_PROXY
+              value: http://centaur-egress-proxy:3128
+            - name: https_proxy
+              value: http://centaur-egress-proxy:3128
+            - name: http_proxy
+              value: http://centaur-egress-proxy:3128
+            - name: NO_PROXY
+              value: centaur-ai-proxy,centaur-ai-proxy.centaur,centaur-ai-proxy.centaur.svc,localhost,127.0.0.1
+            - name: no_proxy
+              value: centaur-ai-proxy,centaur-ai-proxy.centaur,centaur-ai-proxy.centaur.svc,localhost,127.0.0.1
+          volumeMounts:
+            - { name: home, mountPath: /home/node }
+            - { name: work, mountPath: /work }
+            - { name: tmp, mountPath: /tmp }
+            - { name: prompt, mountPath: /etc/centaur/prompt, readOnly: true }
+            - { name: github-token, mountPath: /var/run/centaur, readOnly: true }
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+              ephemeral-storage: 7Gi
+            limits:
+              memory: 4Gi
+              # At least the sum of the volumes below (1 + 4 + 2 = 7 GiB), plus room for logs.
+              ephemeral-storage: 8Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: home
+          emptyDir: { sizeLimit: 1Gi }
+        - name: work
+          emptyDir: { sizeLimit: 4Gi }
+        # Agents clone and install here. 200 MiB got jobs evicted (#22).
+        - name: tmp
+          emptyDir: { sizeLimit: 2Gi }
+        - name: prompt
+          configMap:
+            name: "${PROMPT_CONFIGMAP}"
+        - name: github-token
+          secret:
+            secretName: centaur-github-token

@@ -1,0 +1,23 @@
+# Apply everything with:  kubectl apply -k deploy/
+# agent-job/job.yaml is a template for the orchestrator, not a resource, so it is not listed here.
+#
+# To use other image names or tags, add an `images:` entry here, for example:
+#   images:
+#     - name: centaur-ai-proxy
+#       newName: registry.example.com/centaur-ai-proxy
+#       newTag: "1.2.3"
+# (the same works for centaur-egress-proxy). The agent job image is set by the orchestrator.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: centaur
+resources:
+  - namespace/namespace.yaml
+  - namespace/network-policies.yaml
+  - ai-proxy/serviceaccount.yaml
+  - ai-proxy/configmap.yaml
+  - ai-proxy/deployment.yaml
+  - ai-proxy/service.yaml
+  - egress-proxy/serviceaccount.yaml
+  - egress-proxy/configmap.yaml
+  - egress-proxy/deployment.yaml
+  - egress-proxy/service.yaml

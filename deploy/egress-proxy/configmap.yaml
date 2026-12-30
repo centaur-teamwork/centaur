@@ -1,0 +1,10 @@
+# The team's allowlist: one host per line, `*.example.com` matches the domain and its subdomains.
+# GitHub hosts are always allowed. The proxy re-reads the file every 15 seconds.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: centaur-egress-allowlist
+data:
+  allowed-hosts: |
+    # Empty on purpose. Add hosts agents may reach, for example:
+    # registry.npmjs.org

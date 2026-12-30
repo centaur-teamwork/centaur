@@ -30,7 +30,8 @@ export interface KubeClient {
   getSecret(name: string): Promise<KubeObject | undefined>;
   listJobs(labelSelector: string): Promise<KubeObject[]>;
   listPods(labelSelector: string): Promise<KubeObject[]>;
-  replaceSecretData(name: string, stringData: Record<string, string>): Promise<void>;
+  /** Replaces the Secret's data; `annotations`, when given, are set in the same patch. */
+  replaceSecretData(name: string, stringData: Record<string, string>, annotations?: Record<string, string>): Promise<void>;
   deleteJob(name: string): Promise<void>;
   setOwner(kind: "ConfigMap" | "Secret", name: string, job: { metadata?: { name?: unknown; uid?: unknown } }): Promise<void>;
 }
@@ -184,8 +185,9 @@ export function createKubeClient(opts: KubeClientOptions = {}): KubeClient {
     },
     listJobs: (selector) => list("listJobs", `${batch}/jobs`, selector),
     listPods: (selector) => list("listPods", `${core}/pods`, selector),
-    async replaceSecretData(name, stringData) {
-      await call(`replaceSecretData ${name}`, "PATCH", `${core}/secrets/${seg(name)}`, { stringData }, MERGE_PATCH);
+    async replaceSecretData(name, stringData, annotations) {
+      const body = annotations === undefined ? { stringData } : { stringData, metadata: { annotations } };
+      await call(`replaceSecretData ${name}`, "PATCH", `${core}/secrets/${seg(name)}`, body, MERGE_PATCH);
     },
     async deleteJob(name) {
       await call(`deleteJob ${name}`, "DELETE", `${batch}/jobs/${seg(name)}`, { propagationPolicy: "Background" }, JSON_TYPE, [404]);

@@ -163,3 +163,13 @@ describe("kube client connection", () => {
     expect(() => createKubeClient({ transport: async () => ({ status: 200, json: {} }) })).toThrow("namespace: required");
   });
 });
+
+describe("replaceSecretData with annotations", () => {
+  test("sets stringData and metadata.annotations in one patch", async () => {
+    const { calls, client } = fake([{}]);
+    await client.replaceSecretData("s1", { "git-token": "new" }, { "centaur-token-expires": "2026-03-01T11:00:00.000Z" });
+    expect(calls).toEqual([
+      { method: "PATCH", path: "/api/v1/namespaces/centaur/secrets/s1", body: { stringData: { "git-token": "new" }, metadata: { annotations: { "centaur-token-expires": "2026-03-01T11:00:00.000Z" } } }, contentType: "application/merge-patch+json" },
+    ]);
+  });
+});

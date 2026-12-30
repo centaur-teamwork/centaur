@@ -1,5 +1,5 @@
 import { jobKey } from "@centaur/ai-proxy/job-key";
-import { accessPermissions, installationToken } from "./app-token.js";
+import { accessPermissions, installationToken, revokeToken } from "./app-token.js";
 import type { TokenPermissions } from "./app-token.js";
 import { buildAgentPrompt } from "./agent-prompt.js";
 import { durationMs } from "./duration.js";
@@ -35,9 +35,30 @@ export interface EnsureJobInput {
   pullRequest?: number | undefined;
 }
 
-/** Makes sure the job for a handoff exists. */
+/** The annotation on a job's `-git-token` Secret with the token's expiry (ISO 8601). */
+export const TOKEN_EXPIRES_ANNOTATION = "centaur-token-expires";
+/** A token that expires in less than this is renewed. */
+export const RENEW_BEFORE_MS = 20 * 60 * 1000;
+
+export interface RenewTokenInput {
+  repository: string;
+  issue: number;
+  step: string;
+  round: number;
+  handoffId: number;
+  /** The role that plays the step: its `access` sets the new token's permissions. */
+  role: AgentRole;
+}
+
+/** Makes sure the job for a handoff exists, and keeps its token fresh. */
 export interface JobStarter extends JobControl {
   ensureJob(input: EnsureJobInput): Promise<"started" | "exists">;
+  /**
+   * For a job that is running: if its token expires in less than 20 minutes (or the Secret has no expiry),
+   * makes a new one, writes it to the Secret, then revokes the old one. Never throws: a failure is logged
+   * (naming the job and the stage, never a token) and tried again on the next pass.
+   */
+  renewToken(input: RenewTokenInput): Promise<"renewed" | "fresh" | "failed">;
 }
 
 export interface JobStarterOptions {
@@ -84,6 +105,7 @@ function owned(r: JobResources): ["ConfigMap" | "Secret", string][] {
 
 export function createJobStarter(opts: JobStarterOptions): JobStarter {
   const now = opts.now ?? (() => new Date());
+  const log = opts.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   const control = createJobControl({ kube: opts.kube, ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}), ...(opts.log !== undefined ? { log: opts.log } : {}), ...(opts.dryRun !== undefined ? { dryRun: opts.dryRun } : {}) });
   return {
     ...control,
@@ -151,7 +173,7 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
 
         stage = "make the GitHub token";
         const permissions: TokenPermissions = accessPermissions(input.role.access);
-        const { token } = await installationToken({
+        const { token, expiresAt: tokenExpires } = await installationToken({
           appId: opts.appId,
           privateKeyPem: opts.privateKeyPem,
           repository: input.repository,
@@ -171,6 +193,11 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
         stage = "build the objects";
         const resources = jobResources(opts.template, { ...base, jobKey: key, gitToken: token });
 
+        resources.gitTokenSecret.metadata["annotations"] = {
+          ...(resources.gitTokenSecret.metadata["annotations"] as object | undefined),
+          [TOKEN_EXPIRES_ANNOTATION]: tokenExpires.toISOString(),
+        };
+
         stage = "create the prompt ConfigMap";
         await opts.kube.createConfigMap(resources.promptConfigMap);
         stage = "create the job key Secret";
@@ -186,6 +213,60 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
         return "started";
       } catch (e) {
         throw fail(e);
+      }
+    },
+
+    async renewToken(input) {
+      if (opts.dryRun !== undefined) return "fresh";
+      const name = jobName(input.issue, input.step, input.round, String(input.handoffId)).name;
+      const secretName = `${name}-git-token`;
+      const secrets = [opts.privateKeyPem];
+      let stage = "read the token Secret";
+      const message = (e: unknown): string => {
+        let m = e instanceof Error ? e.message : String(e);
+        for (const s of secrets) if (s.trim() !== "") m = m.split(s).join("[redacted]").split(s.trim()).join("[redacted]");
+        return m.replace(/\s+/g, " ").trim();
+      };
+      try {
+        const secret = await opts.kube.getSecret(secretName);
+        if (secret === undefined) throw new Error(`Secret ${secretName} not found`);
+        const meta = secret.metadata as Record<string, unknown> | undefined;
+        const annotations = meta?.["annotations"] as Record<string, unknown> | undefined;
+        const raw = annotations?.[TOKEN_EXPIRES_ANNOTATION];
+        const expires = typeof raw === "string" ? new Date(raw).getTime() : NaN;
+        // No (or unreadable) annotation counts as expiring now.
+        if (!Number.isNaN(expires) && expires - now().getTime() >= RENEW_BEFORE_MS) return "fresh";
+        const data = secret["data"] as Record<string, unknown> | undefined;
+        const oldToken = Buffer.from(typeof data?.["git-token"] === "string" ? data["git-token"] : "", "base64").toString("utf8").trim();
+        if (oldToken !== "") secrets.push(oldToken);
+
+        stage = "make the new GitHub token";
+        const { token, expiresAt } = await installationToken({
+          appId: opts.appId,
+          privateKeyPem: opts.privateKeyPem,
+          repository: input.repository,
+          permissions: accessPermissions(input.role.access),
+          ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}),
+          now: now(),
+        });
+        secrets.push(token);
+
+        stage = "write the new token to the Secret";
+        await opts.kube.replaceSecretData(secretName, { "git-token": token }, { [TOKEN_EXPIRES_ANNOTATION]: expiresAt.toISOString() });
+
+        if (oldToken !== "") {
+          stage = "revoke the old token";
+          try {
+            await revokeToken(oldToken, opts.fetch);
+          } catch (e) {
+            // The new token is already in place; the old one expires on its own.
+            log(`Renewing the token of job ${name}: revoking the old token failed: ${message(e)}`);
+          }
+        }
+        return "renewed";
+      } catch (e) {
+        log(`Renewing the token of job ${name} failed at "${stage}": ${message(e)}`);
+        return "failed";
       }
     },
   };

@@ -229,3 +229,94 @@ describe("job starter", () => {
     expect(k.calls).toEqual([]);
   });
 });
+
+describe("token renewal", () => {
+  const OLD = "ghs_OLDTOKEN9999";
+  const NEW = "ghs_NEWTOKEN1234";
+  const ref = { repository: "o/r", issue: 37, step: "build", round: 1, handoffId: 4400123456, role };
+
+  function setup(opts: { annotation?: string | null; failPatch?: boolean; failMint?: boolean; failRevoke?: boolean } = {}) {
+    const events: string[] = [];
+    const patches: { name: string; data: Record<string, string>; annotations?: Record<string, string> | undefined }[] = [];
+    const annotation = opts.annotation === undefined ? "2026-03-01T10:10:00Z" : opts.annotation;
+    const kube = {
+      namespace: "centaur",
+      async getSecret(name: string) {
+        return { apiVersion: "v1", kind: "Secret", metadata: { name, ...(annotation === null ? {} : { annotations: { "centaur-token-expires": annotation } }) }, data: { "git-token": Buffer.from(OLD).toString("base64") } } as KubeObject;
+      },
+      async replaceSecretData(name: string, data: Record<string, string>, annotations?: Record<string, string>) {
+        events.push("patch");
+        if (opts.failPatch) throw new Error(`boom ${NEW}`);
+        patches.push({ name, data, annotations });
+      },
+    } as unknown as KubeClient;
+    const f = (async (url: string, init: RequestInit) => {
+      if (url.endsWith("/installation")) return new Response(JSON.stringify({ id: 5 }), { status: 200 });
+      if (init.method === "DELETE") {
+        events.push(`revoke ${(init.headers as Record<string, string>)["Authorization"]}`);
+        return opts.failRevoke ? new Response(`bad ${OLD}`, { status: 500 }) : new Response(null, { status: 204 });
+      }
+      events.push("mint");
+      if (opts.failMint) return new Response(`bad ${PEM}`, { status: 500 });
+      return new Response(JSON.stringify({ token: NEW, expires_at: "2026-03-01T11:00:00Z" }), { status: 201 });
+    }) as unknown as typeof fetch;
+    const log: string[] = [];
+    const starter = createJobStarter({ kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, fetch: f, now: () => NOW, log: (l) => log.push(l) });
+    return { starter, events, patches, log };
+  }
+
+  test("a start puts the token's expiry on the -git-token Secret", async () => {
+    const m = make();
+    await m.starter.ensureJob(input);
+    const secret = Object.values(m.created).find((o) => String(o.metadata["name"]).endsWith("-git-token"))!;
+    expect((secret.metadata["annotations"] as Record<string, string>)["centaur-token-expires"]).toBe("2026-03-01T11:00:00.000Z");
+  });
+
+  test("less than 20 minutes left: new token written with the annotation, then the old one revoked", async () => {
+    const m = setup();
+    expect(await m.starter.renewToken(ref)).toBe("renewed");
+    expect(m.events).toEqual(["mint", "patch", `revoke Bearer ${OLD}`]);
+    expect(m.patches).toEqual([{ name: expect.stringMatching(/^centaur-37-build-r1-.*-git-token$/), data: { "git-token": NEW }, annotations: { "centaur-token-expires": "2026-03-01T11:00:00.000Z" } }]);
+    expect(m.log).toEqual([]);
+  });
+
+  test("more than 20 minutes left: nothing happens", async () => {
+    const m = setup({ annotation: "2026-03-01T10:20:01Z" });
+    expect(await m.starter.renewToken(ref)).toBe("fresh");
+    expect(m.events).toEqual([]);
+  });
+
+  test("a missing or unreadable annotation renews", async () => {
+    for (const annotation of [null, "not a date"]) {
+      const m = setup({ annotation });
+      expect(await m.starter.renewToken(ref)).toBe("renewed");
+      expect(m.events).toEqual(["mint", "patch", `revoke Bearer ${OLD}`]);
+    }
+  });
+
+  test("a failed write keeps the old token (not revoked) and reports without any token", async () => {
+    const m = setup({ failPatch: true });
+    expect(await m.starter.renewToken(ref)).toBe("failed");
+    expect(m.events).toEqual(["mint", "patch"]);
+    expect(m.log).toHaveLength(1);
+    expect(m.log[0]).toMatch(/centaur-37-build-r1-.*write the new token/);
+    expect(m.log[0]).not.toContain(NEW);
+    expect(m.log[0]).not.toContain(OLD);
+  });
+
+  test("a failed mint is reported without the key and writes nothing", async () => {
+    const m = setup({ failMint: true });
+    expect(await m.starter.renewToken(ref)).toBe("failed");
+    expect(m.patches).toEqual([]);
+    expect(m.log).toHaveLength(1);
+    expect(m.log[0]).toContain("make the new GitHub token");
+    expect(m.log[0]).not.toContain("PRIVATE KEY");
+  });
+
+  test("a failed revoke of the old token is logged, without it, and the renewal stands", async () => {
+    const m = setup({ failRevoke: true });
+    expect(await m.starter.renewToken(ref)).toBe("renewed");
+    expect(m.log).toHaveLength(1);
+    expect(m.log[0]).not.toContain(OLD);
+  });
+});

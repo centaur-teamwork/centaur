@@ -126,7 +126,7 @@ function trimDashes(s: string): string {
 }
 
 /** The deterministic job name; see requirement 5. */
-function jobName(issue: number, step: string, round: number, handoffId: string): { name: string; stepSlug: string } {
+export function jobName(issue: number, step: string, round: number, handoffId: string): { name: string; stepSlug: string } {
   const hex = createHash("sha256").update(handoffId).digest("hex").slice(0, 6);
   const head = `centaur-${issue}-`;
   const tail = `-r${round}-${hex}`;

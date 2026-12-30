@@ -10,7 +10,10 @@
     "packages/*"
   ],
   "scripts": {
+    "build:deps": "npm run build -w @centaur/ai-proxy",
+    "pretypecheck": "npm run build:deps",
     "typecheck": "npm run typecheck --workspaces",
+    "pretest": "npm run build:deps",
     "test": "vitest run"
   },
   "devDependencies": {

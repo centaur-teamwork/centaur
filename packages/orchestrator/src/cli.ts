@@ -1,12 +1,18 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { assertKey } from "./checks.js";
 import { loadConfigDir } from "./config-dir.js";
 import { createGitHubClient } from "./github.js";
 import type { GitHubClient } from "./github.js";
+import { parseJobTemplate } from "./job-resources.js";
+import { createJobStarter } from "./job-starter.js";
+import type { JobStarter, JobStarterOptions } from "./job-starter.js";
+import { createKubeClient } from "./kube.js";
+import type { KubeClient } from "./kube.js";
 import { runPass } from "./pass.js";
 
 export interface CliIo {
@@ -14,7 +20,12 @@ export interface CliIo {
   stderr(line: string): void;
   readFile(path: string): Promise<Uint8Array>;
   createClient(options: { token: string; repository: string }): GitHubClient;
+  createKube(options: { namespace: string; baseUrl?: string }): KubeClient;
+  createJobStarter(options: JobStarterOptions): JobStarter;
 }
+
+/** Centaur's own preamble, next to the packages (the same place from `src` and from `dist`). */
+const DEFAULT_PREAMBLE = new URL("../../../prompts/preamble.md", import.meta.url);
 
 const USAGE = `Usage: centaur-orchestrator pass <issue> --repo <owner/name> --config <dir> [--dry-run]
 
@@ -24,7 +35,18 @@ Environment:
   CENTAUR_GITHUB_TOKEN  installation token of the orchestrator App
   CENTAUR_KEY_FILE      path of the orchestrator's key file (raw bytes, at least 32)
   CENTAUR_ORCHESTRATOR_LOGIN  login of the orchestrator App's bot, for example centaur-teamwork-orchestrator[bot]
-  CENTAUR_AGENT_LOGIN         login of the agent App's bot, for example centaur-teamwork-agent[bot]`;
+  CENTAUR_AGENT_LOGIN         login of the agent App's bot, for example centaur-teamwork-agent[bot]
+
+Starting agent jobs (off unless CENTAUR_AGENT_IMAGE is set; then the others below are required, except the last two):
+  CENTAUR_AGENT_IMAGE         image of the agent job
+  CENTAUR_JOB_TEMPLATE        path of the job template (a batch/v1 Job with placeholders)
+  CENTAUR_AGENT_APP_ID        ID of the agent App
+  CENTAUR_AGENT_KEY_FILE      path of the agent App's private key (PEM)
+  CENTAUR_JOB_KEY_SECRET_FILE path of the AI proxy's job-key secret (hex or base64 text)
+  CENTAUR_NAMESPACE           namespace for the jobs (default centaur)
+  CENTAUR_KUBE_API            unset: the Kubernetes API in the cluster; otherwise its URL, for example http://127.0.0.1:8001 for kubectl proxy
+
+With --dry-run, "start job <name>" is printed instead; no token is made and nothing is created.`;
 
 class UserError extends Error {}
 
@@ -122,7 +144,42 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
 
     const { workflow, roles, settings } = await loadConfigDir(config);
     let client = io.createClient({ token: token!, repository: repo });
-    if (parsed.values["dry-run"] === true) client = dryRun(client, io.stdout);
+    const dry = parsed.values["dry-run"] === true;
+    if (dry) client = dryRun(client, io.stdout);
+
+    let jobs: JobStarter | undefined;
+    const image = env["CENTAUR_AGENT_IMAGE"];
+    if (image !== undefined && image !== "") {
+      const need = (name: string): string => {
+        const v = env[name];
+        if (v === undefined || v === "") throw new UserError(`${name} is required when CENTAUR_AGENT_IMAGE is set.`);
+        return v;
+      };
+      const templatePath = need("CENTAUR_JOB_TEMPLATE");
+      const appId = need("CENTAUR_AGENT_APP_ID");
+      const appKeyFile = need("CENTAUR_AGENT_KEY_FILE");
+      const jobKeyFile = need("CENTAUR_JOB_KEY_SECRET_FILE");
+      const namespace = env["CENTAUR_NAMESPACE"] || "centaur";
+      const kubeApi = env["CENTAUR_KUBE_API"];
+      const privateKeyPem = Buffer.from(await io.readFile(appKeyFile)).toString("utf8");
+      const jobKeySecret = Buffer.from(await io.readFile(jobKeyFile)).toString("utf8");
+      for (const s of [privateKeyPem, privateKeyPem.trim(), jobKeySecret, jobKeySecret.trim()]) if (s.length >= 8) secrets.push(s);
+      const template = parseJobTemplate(Buffer.from(await io.readFile(templatePath)).toString("utf8"));
+      const preambleUrl = settings.preamble.custom && settings.preamble.file !== undefined ? join(config, "..", settings.preamble.file) : DEFAULT_PREAMBLE;
+      const preamble = Buffer.from(await io.readFile(typeof preambleUrl === "string" ? preambleUrl : fileURLToPath(preambleUrl))).toString("utf8");
+      jobs = io.createJobStarter({
+        kube: io.createKube({ namespace, ...(kubeApi !== undefined && kubeApi !== "" ? { baseUrl: kubeApi } : {}) }),
+        template,
+        image,
+        namespace,
+        appId,
+        privateKeyPem,
+        jobKeySecret,
+        preamble,
+        defaults: settings.defaults.agent,
+        ...(dry ? { dryRun: io.stdout } : {}),
+      });
+    }
     const report = await runPass(
       client,
       {
@@ -134,6 +191,7 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
         orchestratorLogin: orchestratorLogin!,
         agentLogin: agentLogin!,
         checks: { maxWait: settings.checks.max_wait, maxRounds: settings.checks.max_rounds },
+        ...(jobs !== undefined ? { jobs } : {}),
       },
       issue,
     );
@@ -151,6 +209,8 @@ const realIo: CliIo = {
   stderr: (line) => process.stderr.write(`${line}\n`),
   readFile: (path) => readFile(path),
   createClient: (options) => createGitHubClient(options),
+  createKube: (options) => createKubeClient(options),
+  createJobStarter: (options) => createJobStarter(options),
 };
 
 const entry = process.argv[1];

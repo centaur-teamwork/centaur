@@ -7,5 +7,11 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "build": "tsc -p tsconfig.build.json"
+  },
+  "exports": {
+    "./job-key": {
+      "types": "./dist/job-key.d.ts",
+      "default": "./dist/job-key.js"
+    }
   }
 }

@@ -1,0 +1,230 @@
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { describe, expect, test } from "vitest";
+import { checkJobKey } from "@centaur/ai-proxy/job-key";
+import { agentLimits, createJobStarter, jobCode, parseJobTemplate, parseRole, parseWorkflow } from "../src/index.js";
+import type { AgentRole, EnsureJobInput, KubeClient, KubeObject } from "../src/index.js";
+
+const T = new URL("../../../templates/", import.meta.url);
+const workflow = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8"));
+const role = parseRole("developer", readFileSync(new URL("roles/developer.md", T), "utf8")) as AgentRole;
+const template = parseJobTemplate(readFileSync(new URL("../../../deploy/agent-job/job.yaml", import.meta.url), "utf8"));
+const preamble = readFileSync(new URL("../../../prompts/preamble.md", import.meta.url), "utf8");
+const PEM = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+const JOB_SECRET = "ab".repeat(32);
+const key = new Uint8Array(32).fill(7);
+const NOW = new Date("2026-03-01T10:00:00Z");
+
+const input: EnsureJobInput = { key, repository: "o/r", issue: 37, workflow, step: "build", role, round: 1, handoffId: 4400123456 };
+
+function fakeKube(existing = false, failOn?: string, failOwnerOnce = false) {
+  const calls: string[] = [];
+  const created: Record<string, KubeObject> = {};
+  const kube: KubeClient = {
+    namespace: "centaur",
+    async getJob(name) { calls.push(`getJob ${name}`); return existing ? { apiVersion: "batch/v1", kind: "Job", metadata: { name, uid: "uid-1" } } : undefined; },
+    async createConfigMap(o) { calls.push("createConfigMap"); if (failOn === "createConfigMap") throw new Error("boom"); created["cm"] = o; return o; },
+    async createSecret(o) { calls.push(`createSecret ${o.metadata["name"]}`); if (failOn === "createSecret") throw new Error("boom"); created[String(o.metadata["name"])] = o; return o; },
+    async createJob(o) { calls.push("createJob"); created["job"] = o; if (failOn === "createJob") throw new Error(`boom ${JSON.stringify(o)}`); return { ...o, metadata: { ...o.metadata, uid: "uid-1" } }; },
+    async setOwner(kind, name, job) { if (failOwnerOnce) { failOwnerOnce = false; calls.push("setOwner failed"); throw new Error("owner boom"); } calls.push(`setOwner ${kind} ${name} ${(job.metadata as { uid?: string }).uid}`); },
+    async listJobs() { return []; },
+    async listPods() { return []; },
+    async replaceSecretData() {},
+    async deleteJob() {},
+  };
+  return { kube, calls, created };
+}
+
+function fakeFetch(failToken = false) {
+  const requests: { url: string; method: string; body?: any }[] = [];
+  const f = (async (url: string, init: RequestInit) => {
+    const body = init.body === undefined ? undefined : JSON.parse(String(init.body));
+    requests.push({ url, method: String(init.method), body });
+    if (url.endsWith("/installation")) return new Response(JSON.stringify({ id: 5 }), { status: 200 });
+    if (failToken) return new Response(JSON.stringify({ message: `bad ${PEM}` }), { status: 500 });
+    return new Response(JSON.stringify({ token: "ghs_TOKEN123456", expires_at: "2026-03-01T11:00:00Z" }), { status: 201 });
+  }) as unknown as typeof fetch;
+  return { f, requests };
+}
+
+function make(opts: { existing?: boolean; failOn?: string; failToken?: boolean; defaults?: object } = {}) {
+  const k = fakeKube(opts.existing, opts.failOn);
+  const g = fakeFetch(opts.failToken);
+  const starter = createJobStarter({
+    kube: k.kube, template, image: "img:1", namespace: "centaur", appId: "123", privateKeyPem: PEM, jobKeySecret: JOB_SECRET,
+    preamble, defaults: opts.defaults ?? {}, fetch: g.f, now: () => NOW,
+  });
+  return { ...k, ...g, starter };
+}
+
+describe("job starter", () => {
+  test("starts a job: checks, then creates in order, then sets the owner on the three objects", async () => {
+    const m = make();
+    expect(await m.starter.ensureJob(input)).toBe("started");
+    const name = m.calls[0]!.replace("getJob ", "");
+    expect(name).toMatch(/^centaur-37-build-r1-/);
+    expect(m.calls).toEqual([
+      `getJob ${name}`,
+      "createConfigMap",
+      `createSecret ${name}-job-key`,
+      `createSecret ${name}-git-token`,
+      "createJob",
+      `setOwner ConfigMap ${name}-prompt uid-1`,
+      `setOwner Secret ${name}-job-key uid-1`,
+      `setOwner Secret ${name}-git-token uid-1`,
+    ]);
+  });
+
+  test("a job that exists is not started again: no token, no creates", async () => {
+    const m = make({ existing: true });
+    expect(await m.starter.ensureJob(input)).toBe("exists");
+    const name = m.calls[0]!.replace("getJob ", "");
+    expect(m.calls).toEqual([
+      `getJob ${name}`,
+      `setOwner ConfigMap ${name}-prompt uid-1`,
+      `setOwner Secret ${name}-job-key uid-1`,
+      `setOwner Secret ${name}-git-token uid-1`,
+    ]);
+    expect(m.requests).toHaveLength(0);
+  });
+
+  test("a setOwner failure is repaired by the next call, which sets all three owners", async () => {
+    const k = fakeKube(false, undefined, true);
+    const g = fakeFetch();
+    const mk = (kube: KubeClient) => createJobStarter({
+      kube, template, image: "img:1", namespace: "centaur", appId: "123", privateKeyPem: PEM, jobKeySecret: JOB_SECRET,
+      preamble, defaults: {}, fetch: g.f, now: () => NOW,
+    });
+    await expect(mk(k.kube).ensureJob(input)).rejects.toThrow(/set the Job as owner/);
+    const name = k.calls[0]!.replace("getJob ", "");
+    // The Job now exists, as in the cluster.
+    const kube2: KubeClient = { ...k.kube, async getJob(n) { k.calls.push(`getJob ${n}`); return { apiVersion: "batch/v1", kind: "Job", metadata: { name: n, uid: "uid-1" } }; } };
+    k.calls.length = 0;
+    expect(await mk(kube2).ensureJob(input)).toBe("exists");
+    expect(k.calls).toEqual([
+      `getJob ${name}`,
+      `setOwner ConfigMap ${name}-prompt uid-1`,
+      `setOwner Secret ${name}-job-key uid-1`,
+      `setOwner Secret ${name}-git-token uid-1`,
+    ]);
+  });
+
+  test("the prompt carries the job code and the limits; the job has the model, thinking and deadline", async () => {
+    const m = make();
+    await m.starter.ensureJob({ ...input, pullRequest: 9 });
+    const prompt = (m.created["cm"] as any).data.prompt as string;
+    expect(prompt).toContain(jobCode(key, "o/r", 37, 4400123456));
+    expect(prompt).toContain("#9");
+    expect(JSON.stringify(m.created)).toContain("ghs_TOKEN123456");
+  });
+
+  test("limits: the role's, then defaults.agent, then the fallback", () => {
+    const bare = { ...role, limits: {} } as AgentRole;
+    expect(agentLimits(bare, {})).toEqual({ run_time: "1h", spend_usd: 5, questions: 5 });
+    expect(agentLimits(bare, { run_time: "2h", spend_usd: 7 })).toEqual({ run_time: "2h", spend_usd: 7, questions: 5 });
+    expect(agentLimits({ ...role, limits: { run_time: "30m", spend_usd: 1.5, questions: 2 } } as AgentRole, { run_time: "2h" })).toEqual({ run_time: "30m", spend_usd: 1.5, questions: 2 });
+  });
+
+  test("the same limits go in the prompt, the job deadline and the job key (fallback case)", async () => {
+    const m = make();
+    await m.starter.ensureJob({ ...input, role: { ...role, limits: {} } as AgentRole });
+    const prompt = (m.created["cm"] as any).data.prompt as string;
+    expect(prompt).toMatch(/\b1h\b/);
+    const secretName = Object.keys(m.created).find((n) => n.endsWith("-job-key"))!;
+    const jobKeyText = (m.created[secretName] as any).stringData["job-key"] as string;
+    const claims = checkJobKey(JOB_SECRET, jobKeyText, NOW.getTime() / 1000)!;
+    expect(claims.spendCents).toBe(500);
+    expect(claims.expiresAt).toBe(NOW.getTime() / 1000 + 3600 + 15 * 60);
+    expect(claims.jobId).toMatch(/^pi-37-build-r1-/);
+  });
+
+  test("a fractional spend limit becomes whole cents", async () => {
+    const m = make();
+    await m.starter.ensureJob({ ...input, role: { ...role, limits: { spend_usd: 2.5, run_time: "2h" } } as AgentRole });
+    const secretName = Object.keys(m.created).find((n) => n.endsWith("-job-key"))!;
+    const claims = checkJobKey(JOB_SECRET, (m.created[secretName] as any).stringData["job-key"], NOW.getTime() / 1000)!;
+    expect(claims.spendCents).toBe(250);
+    expect(claims.expiresAt).toBe(NOW.getTime() / 1000 + 7200 + 900);
+  });
+
+  test.each([
+    ["comment", { pull_requests: "read", contents: "read" }],
+    ["review", { pull_requests: "write", contents: "read" }],
+    ["code", { pull_requests: "write", contents: "write" }],
+  ] as const)("the token for access %s has those permissions, for this repository only", async (access, expected) => {
+    const m = make();
+    await m.starter.ensureJob({ ...input, role: { ...role, access } as AgentRole });
+    const post = m.requests.find((r) => r.method === "POST")!;
+    expect(post.body.repositories).toEqual(["r"]);
+    expect(post.body.permissions).toMatchObject(expected);
+    expect(post.body.permissions.workflows).toBeUndefined();
+  });
+
+  test("the model, thinking and deadline come from the role and limits", async () => {
+    const m = make();
+    await m.starter.ensureJob({ ...input, role: { ...role, limits: { run_time: "2h" } } as AgentRole });
+    const text = JSON.stringify(m.created["job"]);
+    expect(text).toContain(role.model.default);
+    expect(text).toContain(role.model.thinking);
+    expect(text).toContain("img:1");
+    expect((m.created["job"] as any).spec.activeDeadlineSeconds).toBe(7200);
+    expect(text).not.toContain("${");
+  });
+
+  test("a failure after the token names the step and has no secret", async () => {
+    for (const failOn of ["createConfigMap", "createSecret", "createJob"]) {
+      const m = make({ failOn });
+      const err = await m.starter.ensureJob(input).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      const msg = (err as Error).message;
+      expect(msg).toMatch(/failed at "create/);
+      for (const s of ["ghs_TOKEN123456", JOB_SECRET, "PRIVATE KEY", "cj1."]) expect(msg).not.toContain(s);
+    }
+  });
+
+  test("a GitHub failure names the step and does not echo the App key", async () => {
+    const m = make({ failToken: true });
+    const err = (await m.starter.ensureJob(input).catch((e: Error) => e)) as Error;
+    expect(err.message).toMatch(/failed at "make the GitHub token"/);
+    expect(err.message).not.toContain("PRIVATE KEY");
+    expect(m.calls.some((c) => c.startsWith("create"))).toBe(false);
+  });
+
+  test("a bad job-key secret fails at the job key step, naming no secret", async () => {
+    const k = fakeKube();
+    const g = fakeFetch();
+    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: "short", preamble, defaults: {}, fetch: g.f, now: () => NOW });
+    const err = (await starter.ensureJob(input).catch((e: Error) => e)) as Error;
+    expect(err.message).toMatch(/failed at "make the job key"/);
+    expect(err.message).not.toContain("short\"");
+  });
+
+  test("a second call after a first that started returns exists", async () => {
+    const m = make();
+    await m.starter.ensureJob(input);
+    // a kube that now has the job
+    const again = make({ existing: true });
+    expect(await again.starter.ensureJob(input)).toBe("exists");
+  });
+
+  test("dry run prints the job name and makes no token and no create", async () => {
+    const k = fakeKube();
+    const g = fakeFetch();
+    const lines: string[] = [];
+    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, fetch: g.f, dryRun: (l) => lines.push(l) });
+    expect(await starter.ensureJob(input)).toBe("started");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^start job centaur-37-build-r1-/);
+    expect(g.requests).toHaveLength(0);
+    expect(k.calls).toHaveLength(1);
+  });
+
+  test("dry run with a handoff that isn't posted yet says so instead of failing", async () => {
+    const lines: string[] = [];
+    const k = fakeKube();
+    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, dryRun: (l) => lines.push(l) });
+    expect(await starter.ensureJob({ ...input, handoffId: 0 })).toBe("started");
+    expect(lines).toEqual([expect.stringMatching(/^start job for step build/)]);
+    expect(k.calls).toEqual([]);
+  });
+});

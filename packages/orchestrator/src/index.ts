@@ -32,3 +32,5 @@ export { appJwt, installationToken, accessPermissions, revokeToken } from "./app
 export type { InstallationTokenOptions, TokenPermissions } from "./app-token.js";
 export { createKubeClient, KubeError } from "./kube.js";
 export type { KubeClient, KubeClientOptions, KubeTransport } from "./kube.js";
+export { createJobStarter, agentLimits, FALLBACK_LIMITS } from "./job-starter.js";
+export type { JobStarter, JobStarterOptions, EnsureJobInput } from "./job-starter.js";

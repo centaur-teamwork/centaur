@@ -7,6 +7,7 @@ import { writeHandoff } from "./handoff.js";
 import type { HandoffState } from "./handoff.js";
 import { readResultComment } from "./result-comment.js";
 import type { ExpectedResult } from "./result-comment.js";
+import type { EnsureJobInput } from "./job-starter.js";
 import type { Role } from "./role.js";
 import { show } from "./show.js";
 import { nextState } from "./transition.js";
@@ -33,6 +34,8 @@ export interface PassContext {
   agentLogin: string;
   /** From `checks` in centaur.yaml: how long to wait for checks, and how many failures in a row to send back. */
   checks: { maxWait: string; maxRounds: number };
+  /** Starts the agent job for the latest handoff when it is for an agent step. Leave it out to start nothing. */
+  jobs?: { ensureJob(input: EnsureJobInput): Promise<"started" | "exists"> };
   /** The clock; defaults to the real one. For tests. */
   now?: () => Date;
 }
@@ -57,6 +60,8 @@ export interface PassBase {
   marked: number[];
   /** Comments replied to (a reply already posted earlier is not listed). */
   replied: number[];
+  /** Whether the pass started the agent job for the latest handoff, or found it. Left out when no job is due or `jobs` isn't given. */
+  job?: "started" | "exists";
 }
 
 export type PassReport = PassBase & Outcome;
@@ -86,7 +91,29 @@ async function trackHead(client: GitHubClient, context: PassContext, issue: numb
 export async function runPass(client: GitHubClient, context: PassContext, issue: number): Promise<PassReport> {
   const marked: number[] = [];
   const replied: number[] = [];
-  const done = (r: Outcome): PassReport => ({ marked, replied, ...r });
+  let job: "started" | "exists" | undefined;
+  const done = (r: Outcome): PassReport => ({ marked, replied, ...(job !== undefined ? { job } : {}), ...r });
+
+  /** If `state`'s step is an agent's, makes sure the job for handoff `handoffId` exists. */
+  const ensureJob = async (handoffId: number, state: HandoffState): Promise<void> => {
+    if (context.jobs === undefined) return;
+    const step = context.workflow.steps[state.step];
+    if (step === undefined || !Object.hasOwn(context.roles, step.role)) return;
+    const role = context.roles[step.role]!;
+    if (role.kind !== "ai") return;
+    const pr = await client.findPullRequest(`centaur/issue-${issue}`);
+    job = await context.jobs.ensureJob({
+      key: context.key,
+      repository: context.repository,
+      issue,
+      workflow: context.workflow,
+      step: state.step,
+      role,
+      round: state.round,
+      handoffId,
+      pullRequest: pr?.number,
+    });
+  };
 
   const info = await client.getIssue(issue);
   if (info.state === "closed") return done({ outcome: "nothing", reason: "closed" });
@@ -148,6 +175,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   const hasNeedInput = info.labels.includes(NEED_INPUT_LABEL);
   if (accepted === undefined) {
     if (hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
+    await ensureJob(assessment.handoff.commentId, assessment.handoff.state);
     return done({ outcome: "nothing", reason: "no_result" });
   }
   if (accepted.name !== "need_input" && hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
@@ -182,6 +210,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     const text = writeHandoff({ state: next, workflow: context.workflow, role: context.roles[roleName]!, people });
     const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
     if (hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
+    await ensureJob(posted.id, next);
     return done({ outcome: "need_input_answered", commentId: posted.id });
   }
   if (BUILT_IN_RESULTS.includes(accepted.name)) {
@@ -257,6 +286,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
       const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
       const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, checks: failedChecks });
       const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+      await ensureJob(posted.id, state);
       return done({ outcome: "checks_failed", commentId: posted.id });
     }
   }
@@ -275,5 +305,6 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
   const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people });
   const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+  await ensureJob(posted.id, state);
   return done({ outcome: "handoff", commentId: posted.id });
 }

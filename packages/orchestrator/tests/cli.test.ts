@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { loadConfigDir, signHandoff, writeHandoff, jobCode } from "../src/index.
 import type { ChecksResult, GitHubClient, GitHubComment, HandoffState, PullRequestInfo } from "../src/index.js";
 import { main } from "../src/cli.js";
 import type { CliIo } from "../src/cli.js";
+import type { JobStarterOptions, KubeClient } from "../src/index.js";
 
 const TOKEN = "ghs_secrettoken123";
 const BOT = "centaur-app[bot]";
@@ -60,7 +62,7 @@ function handoffComments(): GitHubComment[] {
   ];
 }
 
-function run(argv: string[], client: GitHubClient, env: Record<string, string | undefined> = {}, keyBytes: Uint8Array = key) {
+function run(argv: string[], client: GitHubClient, env: Record<string, string | undefined> = {}, keyBytes: Uint8Array = key, extra: Partial<CliIo> = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const io: CliIo = {
@@ -68,6 +70,9 @@ function run(argv: string[], client: GitHubClient, env: Record<string, string | 
     stderr: (l) => err.push(l),
     readFile: async () => keyBytes,
     createClient: () => client,
+    createKube: () => { throw new Error("no kube in this test"); },
+    createJobStarter: () => { throw new Error("no job starter in this test"); },
+    ...extra,
   };
   const e = { CENTAUR_GITHUB_TOKEN: TOKEN, CENTAUR_KEY_FILE: "/k", CENTAUR_ORCHESTRATOR_LOGIN: ORCH, CENTAUR_AGENT_LOGIN: BOT, ...env };
   return main(argv, e, io).then((code) => ({ code, out, err }));
@@ -159,5 +164,97 @@ describe("cli", () => {
       expect(r.code).toBe(2);
       expect(r.err.join("\n")).toContain("Usage:");
     }
+  });
+});
+
+describe("cli: starting jobs", () => {
+  const jobEnv = {
+    CENTAUR_AGENT_IMAGE: "img:1",
+    CENTAUR_JOB_TEMPLATE: "/tpl",
+    CENTAUR_AGENT_APP_ID: "123",
+    CENTAUR_AGENT_KEY_FILE: "/appkey",
+    CENTAUR_JOB_KEY_SECRET_FILE: "/jks",
+  };
+  const APP_KEY = "-----BEGIN PRIVATE KEY-----\nSECRETAPPKEYBYTES\n-----END PRIVATE KEY-----\n";
+  const JOB_SECRET = "cd".repeat(32);
+  const tpl = readFileSync(new URL("../../../deploy/agent-job/job.yaml", import.meta.url), "utf8");
+  const files: Record<string, string> = { "/appkey": APP_KEY, "/jks": JOB_SECRET + "\n", "/tpl": tpl };
+  const readAny = async (p: string): Promise<Uint8Array> => (p === "/k" ? key : p in files ? Buffer.from(files[p]!) : readFile(p));
+
+  function harness() {
+    const seen: { options?: JobStarterOptions; kubeOptions?: unknown } = {};
+    const ensured: unknown[] = [];
+    const extra: Partial<CliIo> = {
+      readFile: readAny,
+      createKube: (o) => { seen.kubeOptions = o; return {} as KubeClient; },
+      createJobStarter: (o) => {
+        seen.options = o;
+        return { ensureJob: async (i) => { ensured.push(i); return "started" as const; } };
+      },
+    };
+    return { seen, ensured, extra };
+  }
+  const go = (c: ReturnType<typeof fake>, env: Record<string, string | undefined>, h: ReturnType<typeof harness>, more: string[] = []) =>
+    run([...args(), ...more], c, env, key, h.extra);
+
+  test("without CENTAUR_AGENT_IMAGE no job is started and no job variable is needed", async () => {
+    const h = harness();
+    const r = await go(fake(handoffComments()), {}, h);
+    expect(r.code).toBe(0);
+    expect(h.seen.options).toBeUndefined();
+  });
+
+  test("with the image set, the starter gets the settings and the files; the namespace defaults to centaur", async () => {
+    const h = harness();
+    const c = fake(handoffComments());
+    const r = await go(c, jobEnv, h);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out[0]!)).toMatchObject({ outcome: "handoff", job: "started" });
+    expect(h.seen.options).toMatchObject({ image: "img:1", namespace: "centaur", appId: "123", privateKeyPem: APP_KEY });
+    expect(h.seen.options!.jobKeySecret.trim()).toBe(JOB_SECRET);
+    expect(h.seen.options!.preamble).toContain("{{job_code}}");
+    expect(h.seen.options!.defaults).toEqual(cfg.settings.defaults.agent);
+    expect(h.seen.kubeOptions).toEqual({ namespace: "centaur" });
+    expect(h.ensured).toHaveLength(1);
+  });
+
+  test("CENTAUR_NAMESPACE and CENTAUR_KUBE_API are passed on", async () => {
+    const h = harness();
+    await go(fake(handoffComments()), { ...jobEnv, CENTAUR_NAMESPACE: "team", CENTAUR_KUBE_API: "http://127.0.0.1:8001" }, h);
+    expect(h.seen.kubeOptions).toEqual({ namespace: "team", baseUrl: "http://127.0.0.1:8001" });
+    expect(h.seen.options!.namespace).toBe("team");
+  });
+
+  test.each(["CENTAUR_JOB_TEMPLATE", "CENTAUR_AGENT_APP_ID", "CENTAUR_AGENT_KEY_FILE", "CENTAUR_JOB_KEY_SECRET_FILE"])("a missing %s is an error naming it", async (name) => {
+    const h = harness();
+    const c = fake(handoffComments());
+    const r = await go(c, { ...jobEnv, [name]: undefined }, h);
+    expect(r.code).toBe(1);
+    expect(r.err.join("\n")).toContain(`${name} is required`);
+    expect(c.writes).toBe(0);
+  });
+
+  test("the usage text lists the job variables", async () => {
+    const r = await run(["bogus"], fake([]));
+    for (const n of ["CENTAUR_AGENT_IMAGE", "CENTAUR_JOB_TEMPLATE", "CENTAUR_AGENT_APP_ID", "CENTAUR_AGENT_KEY_FILE", "CENTAUR_JOB_KEY_SECRET_FILE", "CENTAUR_NAMESPACE", "CENTAUR_KUBE_API"]) {
+      expect(r.err.join("\n")).toContain(n);
+    }
+  });
+
+  test("--dry-run gives the starter a printer", async () => {
+    const h = harness();
+    const r = await go(fake(handoffComments()), jobEnv, h, ["--dry-run"]);
+    expect(r.code).toBe(0);
+    expect(h.seen.options!.dryRun).toBeTypeOf("function");
+  });
+
+  test("an error holding the App key or the job-key secret is printed without them", async () => {
+    const h = harness();
+    h.extra.createJobStarter = () => ({ ensureJob: async () => { throw new Error(`failed ${APP_KEY.trim()} and ${JOB_SECRET}`); } });
+    const r = await go(fake(handoffComments()), jobEnv, h);
+    expect(r.code).toBe(1);
+    const text = r.err.join("\n");
+    expect(text).not.toContain("SECRETAPPKEYBYTES");
+    expect(text).not.toContain(JOB_SECRET);
   });
 });

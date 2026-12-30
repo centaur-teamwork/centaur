@@ -457,3 +457,114 @@ describe("runPass", () => {
     });
   });
 });
+
+describe("runPass starting jobs", () => {
+  function jobs(answer: "started" | "exists" = "started") {
+    const calls: { step: string; round: number; handoffId: number; role: string; pullRequest?: number | undefined }[] = [];
+    return {
+      calls,
+      ensureJob: async (i: { step: string; round: number; handoffId: number; role: { name: string }; pullRequest?: number | undefined }) => {
+        calls.push({ step: i.step, round: i.round, handoffId: i.handoffId, role: i.role.name, pullRequest: i.pullRequest });
+        return answer;
+      },
+    };
+  }
+  const withJobs = (j: ReturnType<typeof jobs>): PassContext => ({ ...ctx, jobs: j });
+  const pr = (state: "open" | "closed" = "open"): PullRequestInfo => ({ number: 4, state, head: "a".repeat(40), headAuthor: "someone" });
+
+  test("a fresh handoff to an agent step starts its job, with the new handoff's ID", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    const r = await runPass(c, withJobs(j), issue);
+    expect(r).toMatchObject({ outcome: "handoff", commentId: 1000, job: "started" });
+    expect(j.calls).toEqual([{ step: "agent_review", round: 1, handoffId: 1000, role: workflow.steps["agent_review"]!.role, pullRequest: undefined }]);
+  });
+
+  test("an earlier handoff with no result and no job starts the job; the job is found on the next pass", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 2 })]);
+    c.pr = pr();
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result", job: "started" });
+    expect(j.calls).toEqual([{ step: "build", round: 2, handoffId: 10, role: workflow.steps["build"]!.role, pullRequest: 4 }]);
+    const again = jobs("exists");
+    expect(await runPass(c, withJobs(again), issue)).toMatchObject({ outcome: "nothing", job: "exists" });
+    expect(c.comments).toHaveLength(1);
+  });
+
+  test("without jobs there is no job field and no extra calls", async () => {
+    const c = fake([handoff(10, { step: "build", round: 1 })]);
+    const r = await runPass(c, ctx, issue);
+    expect(r).toEqual({ outcome: "nothing", reason: "no_result", marked: [], replied: [] });
+    expect(c.branches).toEqual([]);
+  });
+
+  test("a person's step starts nothing", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "maintainer_review", round: 1 })]);
+    const r = await runPass(c, withJobs(j), issue);
+    expect(r).toMatchObject({ outcome: "nothing", reason: "no_result" });
+    expect(r).not.toHaveProperty("job");
+    expect(j.calls).toEqual([]);
+  });
+
+  test("closed and paused issues start nothing", async () => {
+    for (const [state, labels] of [["closed", []], ["open", ["centaur:paused"]]] as const) {
+      const j = jobs();
+      await runPass(fake([handoff(10, { step: "build", round: 1 })], state, [...labels]), withJobs(j), issue);
+      expect(j.calls).toEqual([]);
+    }
+  });
+
+  test("an issue paused by this pass starts nothing", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", "0".repeat(32))]);
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "paused" });
+    expect(j.calls).toEqual([]);
+  });
+
+  test("waiting for checks starts nothing", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    c.pr = pr();
+    c.checks = "pending";
+    const soon: PassContext = { ...withJobs(j), now: () => new Date("2026-01-01T00:10:00Z") };
+    expect(await runPass(c, soon, issue)).toMatchObject({ outcome: "checks_pending" });
+    expect(j.calls).toEqual([]);
+  });
+
+  test("a loop over max_rounds starts nothing", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "agent_review", round: 4 }), agent(11, "Reviewer", "agent_review", "/changes_requested", code(10))]);
+    expect((await runPass(c, withJobs(j), issue)).outcome).toBe("limit_reached");
+    expect(j.calls).toEqual([]);
+  });
+
+  test("need_input: asking and waiting start nothing; the answer starts the restarted step", async () => {
+    const j = jobs();
+    const base = [handoff(10, { step: "build", round: 2, last_push: "build" }), agent(11, "Developer", "build", "/need_input", code(10))];
+    const c = fake(base, "open", [], { maya: "write" });
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "need_input_asked" });
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "need_input_waiting" });
+    expect(j.calls).toEqual([]);
+    c.comments.push(human(12, "maya", "Use 2."));
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "need_input_answered", job: "started" });
+    expect(j.calls).toEqual([{ step: "build", round: 2, handoffId: 1000, role: workflow.steps["build"]!.role, pullRequest: undefined }]);
+  });
+
+  test("failed checks send the work back and start that step's job", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 1, last_push: "build" }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    c.pr = { ...pr(), headAuthor: BOT };
+    c.checks = "failed";
+    expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "checks_failed", job: "started" });
+    expect(j.calls.map((x) => [x.step, x.handoffId])).toEqual([["build", 1000]]);
+  });
+
+  test("a failing starter makes the pass fail, and the next pass tries again", async () => {
+    let n = 0;
+    const bad = { ensureJob: async () => { if (n++ === 0) throw new Error("kube down"); return "started" as const; } };
+    const c = fake([handoff(10, { step: "build", round: 1 })]);
+    await expect(runPass(c, { ...ctx, jobs: bad }, issue)).rejects.toThrow("kube down");
+    expect(await runPass(c, { ...ctx, jobs: bad }, issue)).toMatchObject({ job: "started" });
+  });
+});

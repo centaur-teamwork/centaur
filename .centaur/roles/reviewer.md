@@ -2,7 +2,7 @@
 name: reviewer
 kind: ai
 model:
-  default: claude-sonnet-5-5
+  default: claude-opus-5-5
   allowed: [claude-opus-5-5, claude-sonnet-5-5]
   thinking: high
 limits:

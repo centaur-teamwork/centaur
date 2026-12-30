@@ -12,9 +12,10 @@ data:
   #   UPSTREAM_URL: "https://openrouter.ai/api"
   #   UPSTREAM_AUTH: "bearer"
   #   MODEL_MAP: "claude-sonnet-5-5=anthropic/claude-sonnet-5.5"
-  ALLOWED_MODELS: "claude-sonnet-5-5"
+  ALLOWED_MODELS: "claude-opus-5-5,claude-sonnet-5-5,claude-haiku-5-5"
   # US dollars per million tokens, input/output. Every allowed model needs a price.
-  MODEL_PRICES: "claude-sonnet-5-5=3/15"
+  # These are Anthropic list prices; update them when Anthropic changes them.
+  MODEL_PRICES: "claude-opus-5-5=4/20,claude-sonnet-5-5=2/10,claude-haiku-5-5=0.1/0.5"
   MAX_REQUESTS_PER_JOB: "500"
   HOURLY_TOKEN_BUDGET: "5000000"
   MAX_TOKENS_CAP: "32000"

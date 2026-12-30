@@ -2,7 +2,7 @@
 name: architect
 kind: ai
 model:
-  default: claude-sonnet-5-5
+  default: claude-opus-5-5
   allowed: [claude-opus-5-5, claude-sonnet-5-5, claude-fable-5-2]
   thinking: high
 limits:

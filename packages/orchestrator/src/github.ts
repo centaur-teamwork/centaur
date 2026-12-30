@@ -33,10 +33,21 @@ const SHA = /^[0-9a-f]{40}$/;
 const BRANCH = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 const FAILED_CONCLUSIONS: readonly string[] = ["failure", "timed_out", "cancelled", "action_required", "startup_failure"];
 
+/** An issue event, with only what a pass needs. `label` and `actor` are empty when the event has none. */
+export interface GitHubIssueEvent {
+  id: number;
+  event: string;
+  label: string;
+  actor: string;
+  createdAt: string;
+}
+
 export interface GitHubClient {
   getIssue(issue: number): Promise<GitHubIssue>;
   /** All comments of the issue, oldest first. */
   listComments(issue: number): Promise<GitHubComment[]>;
+  /** All events of the issue, oldest first. */
+  listIssueEvents(issue: number): Promise<GitHubIssueEvent[]>;
   postComment(issue: number, body: string): Promise<{ id: number; url: string }>;
   editComment(commentId: number, body: string): Promise<void>;
   addLabel(issue: number, label: string): Promise<void>;
@@ -64,6 +75,14 @@ interface RawComment {
   html_url: string;
   user: { login: string; type: string } | null;
   body?: string | null;
+  created_at: string;
+}
+
+interface RawEvent {
+  id: number;
+  event: string;
+  label?: { name?: string | null } | null;
+  actor?: { login?: string | null } | null;
   created_at: string;
 }
 
@@ -141,6 +160,20 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
             body: c.body ?? "",
             createdAt: c.created_at,
           });
+        }
+        url = nextUrl(response.headers.get("link"));
+      }
+      return out;
+    },
+    async listIssueEvents(issue) {
+      assertId("issue", issue);
+      const out: GitHubIssueEvent[] = [];
+      let url: string | undefined = `${API}${repo}/issues/${issue}/events?per_page=100`;
+      while (url !== undefined) {
+        const response = await request("GET", url);
+        const page = (await response.json()) as RawEvent[];
+        for (const e of page) {
+          out.push({ id: e.id, event: e.event, label: e.label?.name ?? "", actor: e.actor?.login ?? "", createdAt: e.created_at });
         }
         url = nextUrl(response.headers.get("link"));
       }

@@ -27,9 +27,12 @@ beforeAll(async () => {
 });
 afterAll(() => rm(dir, { recursive: true, force: true }));
 
+const builtIn = (labels: string[]) => labels.filter((l) => l === "centaur:paused" || l === "centaur:need-input");
+
 function fake(comments: GitHubComment[]) {
   const f = {
-    comments: [...comments], labels: [] as string[], closed: undefined as string | undefined, writes: 0,
+    comments: [...comments], labels: ["centaur:build"], closed: undefined as string | undefined, writes: 0,
+    async listIssueEvents() { return []; },
     async getIssue() { return { state: "open" as const, labels: [...f.labels] }; },
     async listComments() { return f.comments.map((c) => ({ ...c })); },
     async postComment(_i: number, body: string) {
@@ -98,7 +101,7 @@ describe("cli", () => {
     pending.getChecks = async () => "pending" as const;
     const r = await run(args(), pending);
     expect(JSON.parse(r.out[0]!)).toMatchObject({ outcome: "checks_timeout" });
-    expect(pending.labels).toEqual(["centaur:paused"]);
+    expect(builtIn(pending.labels)).toEqual(["centaur:paused"]);
 
     const state: HandoffState = { step: "build", round: 1, result_url: "u1", result: "checks_failed", last_push: "build", head, checks_failures: 3 };
     const role = cfg.roles[cfg.workflow.steps["build"]!.role]!;
@@ -116,8 +119,8 @@ describe("cli", () => {
     const c = fake(handoffComments());
     const r = await run([...args(), "--dry-run"], c);
     expect(r.code).toBe(0);
-    expect(r.out[0]).toBe(`post comment on #${issue}`);
-    expect(JSON.parse(r.out[1]!)).toMatchObject({ outcome: "handoff", commentId: 0 });
+    expect(r.out).toContain(`post comment on #${issue}`);
+    expect(JSON.parse(r.out.at(-1)!)).toMatchObject({ outcome: "handoff", commentId: 0 });
     expect(c.writes).toBe(0);
     expect(c.comments).toHaveLength(2);
   });

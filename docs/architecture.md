@@ -57,6 +57,20 @@ other handoff leaves it out). Beyond `checks.max_rounds` failures in a row, or w
 issue once instead. Person steps, built-in results and issues without an open pull request never read the checks.
 The code is in `pass.ts`.
 
+**Entering, step labels and parking.** An issue enters when a person adds the start step's label,
+`centaur:<workflow.start>` (`centaur:triage` in the template), and the issue has no accepted handoff. The pass reads
+the issue's events (`listIssueEvents`), takes the latest `labeled` event for that label and checks the permission of
+whoever added it. With write access or more it posts the opening handoff (the start step, round 1, no `previous`).
+Otherwise it posts one note (marked `<!-- centaur-start-refused: <event id> -->`, never twice for the same event) and
+removes the label. Every handoff the pass posts, for any reason, goes through one function in `pass.ts` that adds
+`centaur:<step>` before posting and removes the label of the step the issue was in before, if it differs; GitHub
+creates a label that doesn't exist yet. `centaur:paused`, `centaur:need-input` and `centaur:misses` are never step
+labels. If the latest accepted handoff is for step S and the issue lacks `centaur:S`, a person removed it and the
+issue is **parked**: the pass stops the issue's jobs, reports `nothing` / `parked` and does nothing else. Adding the
+start label again to a parked issue starts over: a handoff for the start step, round 1, with `previous` set to the
+latest handoff, after the same write-access check. A closed or paused issue comes first; the start and parking checks
+run after the chain check and before everything else. The code is in `entry.ts` and `pass.ts`.
+
 ## Results that don't count
 
 On each pass the orchestrator reads the issue's comments and decides where it stands, without calling GitHub

@@ -3,7 +3,8 @@ import { describe, expect, test } from "vitest";
 import {
   jobCode, parseRole, parseWorkflow, readHandoffState, readSignedHandoff, runPass, signHandoff, writeHandoff,
 } from "../src/index.js";
-import type { ChecksResult, PullRequestInfo, Permission, GitHubClient, GitHubComment, HandoffState, JobStatus, PassContext } from "../src/index.js";
+import { BUILT_IN_LABELS, stepLabel } from "../src/index.js";
+import type { ChecksResult, PullRequestInfo, Permission, GitHubClient, GitHubComment, GitHubIssueEvent, HandoffState, JobStatus, PassContext } from "../src/index.js";
 
 const T = new URL("../../../templates/", import.meta.url);
 const workflow = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8"));
@@ -22,12 +23,17 @@ const people = { "product-owner": ["alice"], maintainer: ["maya"] };
 const T0 = "2026-01-01T00:00:00Z";
 const ctx: PassContext = { key, repository: repo, workflow, roles, people, orchestratorLogin: ORCH, agentLogin: BOT, checks: { maxWait: "6h", maxRounds: 3 } };
 
-function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", labels: string[] = [], perms: Record<string, string> = {}) {
+function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", labels?: string[], perms: Record<string, string> = {}) {
   const comments = [...initial];
+  // The issue carries (a test that parks it removes the label) the label of its latest handoff's step, as Centaur keeps it.
+  const latest = comments.map((c) => readSignedHandoff(key, repo, issue, c.body)).filter((t) => t !== undefined).map((t) => readHandoffState(t!, workflow)).at(-1);
+  labels = [...(labels ?? []), ...(latest === undefined ? [] : [`centaur:${latest.step}`])];
   const f = {
     pr: undefined as PullRequestInfo | undefined,
     state, labels: [...labels], closed: undefined as string | undefined, comments,
     nextId: 1000,
+    events: [] as GitHubIssueEvent[],
+    async listIssueEvents() { return f.events.map((e) => ({ ...e })); },
     branches: [] as string[],
     async getIssue() { return { state: f.state, labels: [...f.labels] }; },
     async listComments() { return comments.map((c) => ({ ...c })); },
@@ -37,7 +43,7 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
       return { id, url: `u${id}` };
     },
     async editComment(id: number, body: string) { comments.find((c) => c.id === id)!.body = body; },
-    async addLabel(_i: number, l: string) { f.labels.push(l); },
+    async addLabel(_i: number, l: string) { if (!f.labels.includes(l)) f.labels.push(l); },
     async removeLabel(_i: number, l: string) { f.labels = f.labels.filter((x) => x !== l); },
     async getPermission(login: string) { return (perms[login] ?? "none") as Permission; },
     async closeIssue(_i: number, r: string) { f.closed = r; f.state = "closed"; },
@@ -61,6 +67,8 @@ const agent = (id: number, title: string, step: string, result: string, code: st
 });
 const human = (id: number, author: string, body: string): GitHubComment => ({ id, url: `u${id}`, author, isApp: false, createdAt: T0, body });
 const code = (id: number) => jobCode(key, repo, issue, id);
+/** The labels that aren't step labels. */
+const builtIn = (labels: string[]) => labels.filter((l) => l === "centaur:paused" || l === "centaur:need-input");
 
 describe("runPass", () => {
   test("build + /pr_ready: posts a signed handoff for agent_review; second pass does nothing", async () => {
@@ -91,7 +99,7 @@ describe("runPass", () => {
     const c = fake([handoff(10, { step: "agent_review", round: 4 }), agent(11, "Reviewer", "agent_review", "/changes_requested", code(10))]);
     const r = await runPass(c, ctx, issue);
     expect(r.outcome).toBe("limit_reached");
-    expect(c.labels).toEqual(["centaur:paused"]);
+    expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
     expect(c.comments.at(-1)!.body).toContain("max_rounds");
     expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
   });
@@ -108,7 +116,7 @@ describe("runPass", () => {
     const c = fake([handoff(10, { step: "build", round: 1 }), original]);
     const r = await runPass(c, ctx, issue);
     expect(r).toMatchObject({ outcome: "paused", marked: [11] });
-    expect(c.labels).toEqual(["centaur:paused"]);
+    expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
     expect(c.comments).toHaveLength(2);
     expect(c.comments[1]!.body).toMatch(/^⚠️ \*\*Not accepted by Centaur:\*\* .+\n\n---\n\n/);
     expect(c.comments[1]!.body.endsWith(`\n\n---\n\n${originalBody}`)).toBe(true);
@@ -128,7 +136,7 @@ describe("runPass", () => {
   test("a different bot's result is a person's comment: no effect, no pause", async () => {
     const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10), "other[bot]")]);
     expect(await runPass(c, ctx, issue)).toEqual({ outcome: "nothing", reason: "no_result", marked: [], replied: [] });
-    expect(c.labels).toEqual([]);
+    expect(builtIn(c.labels)).toEqual([]);
     expect(c.comments).toHaveLength(2);
   });
 
@@ -222,7 +230,7 @@ describe("runPass", () => {
       expect(await runPass(c, at("2026-01-01T05:59:00Z"), issue)).toMatchObject({ outcome: "checks_pending" });
       expect(await runPass(c, at("2026-01-01T06:00:00Z"), issue)).toMatchObject({ outcome: "checks_pending" });
       expect(c.comments).toHaveLength(2);
-      expect(c.labels).toEqual([]);
+      expect(builtIn(c.labels)).toEqual([]);
     });
 
     test("pending past max_wait: pauses once with one comment", async () => {
@@ -230,11 +238,11 @@ describe("runPass", () => {
       c.pr = pr();
       c.checks = "pending";
       expect(await runPass(c, at("2026-01-01T06:00:01Z"), issue)).toMatchObject({ outcome: "checks_timeout" });
-      expect(c.labels).toEqual(["centaur:paused"]);
+      expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
       expect(c.comments).toHaveLength(3);
       expect(c.comments[2]!.body).toContain("didn't finish");
       expect(c.comments[2]!.body).toContain("<!-- centaur-checks-stop: 11 -->");
-      c.labels = []; // a person removed the label without a new result: no second comment
+      c.labels = c.labels.filter((l) => l !== "centaur:paused"); // a person removed the label without a new result: no second comment
       expect(await runPass(c, at("2026-01-02T00:00:00Z"), issue)).toMatchObject({ outcome: "checks_timeout" });
       expect(c.comments).toHaveLength(3);
     });
@@ -294,11 +302,11 @@ describe("runPass", () => {
       d.pr = pr(B);
       d.checks = "failed";
       expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
-      expect(d.labels).toEqual(["centaur:paused"]);
+      expect(builtIn(d.labels)).toEqual(["centaur:paused"]);
       expect(d.comments).toHaveLength(3);
       expect(d.comments[2]!.body).toContain("failed 3 times in a row");
       expect(d.comments[2]!.body).toContain("<!-- centaur-checks-stop: 11 -->");
-      d.labels = [];
+      d.labels = d.labels.filter((l) => l !== "centaur:paused");
       expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
       expect(d.comments).toHaveLength(3);
     });
@@ -316,10 +324,10 @@ describe("runPass", () => {
       c.pr = { ...pr(A), headAuthor: "maya" }; // not pushed by the agent
       c.checks = "failed";
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "paused" });
-      expect(c.labels).toEqual(["centaur:paused"]);
+      expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
       expect(c.comments).toHaveLength(3);
       expect(c.comments[2]!.body).toContain("no agent step has pushed");
-      c.labels = [];
+      c.labels = c.labels.filter((l) => l !== "centaur:paused");
       await runPass(c, ctx, issue);
       expect(c.comments).toHaveLength(3);
     });
@@ -392,13 +400,13 @@ describe("runPass", () => {
     test("a broken chain pauses once with one comment; the next pass does nothing", async () => {
       const c = fake([handoff(10, { step: "build", round: 1 }), handoff(11, { step: "build", round: 1, previous: 99 })]);
       expect(await runPass(c, ctx, issue)).toEqual({ outcome: "paused", marked: [], replied: [] });
-      expect(c.labels).toEqual(["centaur:paused"]);
+      expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
       expect(c.comments).toHaveLength(3);
       expect(c.comments.at(-1)!.body).toContain("out of order");
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
       expect(c.comments).toHaveLength(3);
       // Even if the label is removed, the explanation is not posted twice.
-      c.labels = [];
+      c.labels = c.labels.filter((l) => l !== "centaur:paused");
       await runPass(c, ctx, issue);
       expect(c.comments).toHaveLength(3);
     });
@@ -411,16 +419,16 @@ describe("runPass", () => {
     test("asking adds the label and posts nothing; waiting does nothing more", async () => {
       const c = fake(base(), "open", [], perms);
       expect(await runPass(c, ctx, issue)).toEqual({ outcome: "need_input_asked", marked: [], replied: [] });
-      expect(c.labels).toEqual(["centaur:need-input"]);
+      expect(builtIn(c.labels)).toEqual(["centaur:need-input"]);
       expect(await runPass(c, ctx, issue)).toEqual({ outcome: "need_input_waiting", marked: [], replied: [] });
-      expect(c.labels).toEqual(["centaur:need-input"]);
+      expect(builtIn(c.labels)).toEqual(["centaur:need-input"]);
       expect(c.comments).toHaveLength(2);
     });
 
     test("answer from a writer: same step and round, Answer line, label removed; then nothing", async () => {
       const c = fake([...base(), human(12, "maya", "Use option 2.")], "open", ["centaur:need-input"], perms);
       expect(await runPass(c, ctx, issue)).toEqual({ outcome: "need_input_answered", commentId: 1000, marked: [], replied: [] });
-      expect(c.labels).toEqual([]);
+      expect(builtIn(c.labels)).toEqual([]);
       const text = readSignedHandoff(key, repo, issue, c.comments.at(-1)!.body)!;
       expect(text).toContain("Accepted: [/need_input](u11)\nAnswer: u12\n");
       expect(readHandoffState(text, workflow)).toEqual({
@@ -451,7 +459,7 @@ describe("runPass", () => {
       const c = fake(comments, "open", ["centaur:need-input"], { ...perms, "other[bot]": "write" });
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "need_input_waiting" });
       expect(c.comments).toHaveLength(8); // the reply to the person's /pr_ready
-      expect(c.labels).toEqual(["centaur:need-input"]);
+      expect(builtIn(c.labels)).toEqual(["centaur:need-input"]);
     });
 
     test("a comment before the result doesn't answer", async () => {
@@ -462,10 +470,10 @@ describe("runPass", () => {
     test("leftover label without a need_input result is removed", async () => {
       const a = fake([handoff(10, { step: "build", round: 1 })], "open", ["centaur:need-input"], perms);
       expect(await runPass(a, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
-      expect(a.labels).toEqual([]);
+      expect(builtIn(a.labels)).toEqual([]);
       const b = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))], "open", ["centaur:need-input"]);
       expect(await runPass(b, ctx, issue)).toMatchObject({ outcome: "handoff" });
-      expect(b.labels).toEqual([]);
+      expect(builtIn(b.labels)).toEqual([]);
     });
   });
 });
@@ -611,7 +619,7 @@ describe("runPass ending and stopping jobs", () => {
     const c = fake([start]);
     const r = await runPass(c, withJobs(j), issue);
     expect(r).toMatchObject({ outcome: "job_ended", commentId: 10 });
-    expect(c.labels).toEqual(["centaur:paused"]);
+    expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
     const note = c.comments[1]!.body;
     expect(note).toContain("`build`");
     expect(note).toContain("the run time was used up");
@@ -626,11 +634,11 @@ describe("runPass ending and stopping jobs", () => {
     const j = jobs({ state: "complete", finishedAt: new Date("2026-01-01T00:09:00Z") });
     const c = fake([start]);
     expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
-    expect(c.labels).toEqual([]);
+    expect(builtIn(c.labels)).toEqual([]);
     expect(c.comments).toHaveLength(1);
     expect(j.stops).toEqual([{ issue, step: "build", round: 2, handoffId: 10 }]);
     expect(await runPass(c, withJobs(j, "2026-01-01T00:11:00Z"), issue)).toMatchObject({ outcome: "job_ended" });
-    expect(c.labels).toEqual(["centaur:paused"]);
+    expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
     expect(c.comments[1]!.body).toContain("finished without posting a result");
     expect(j.stops).toEqual([{ issue, step: "build", round: 2, handoffId: 10 }, undefined]);
   });
@@ -640,7 +648,7 @@ describe("runPass ending and stopping jobs", () => {
       const j = jobs(status);
       const c = fake([start]);
       expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result", job: "exists" });
-      expect(c.labels).toEqual([]);
+      expect(builtIn(c.labels)).toEqual([]);
     }
   });
 
@@ -756,5 +764,184 @@ describe("runPass ending and stopping jobs", () => {
     const j = jobs();
     j.stopJobs = async () => { throw new Error("kube down"); };
     await expect(runPass(fake([start], "closed"), withJobs(j), issue)).rejects.toThrow("kube down");
+  });
+});
+
+describe("entry, step labels and parking", () => {
+  const ev = (id: number, label: string, actor: string, event = "labeled"): GitHubIssueEvent => ({ id, event, label, actor, createdAt: T0 });
+  const stateOf = (c: ReturnType<typeof fake>, i = -1) => readHandoffState(readSignedHandoff(key, repo, issue, c.comments.at(i)!.body)!, workflow)!;
+  function jobs() {
+    const f = {
+      ensured: [] as { step: string; round: number }[],
+      stops: 0,
+      ensureJob: async (i: { step: string; round: number }) => { f.ensured.push({ step: i.step, round: i.round }); return "started" as const; },
+      jobStatus: async () => ({ state: "missing" as const }),
+      stopJobs: async () => { f.stops++; return [] as string[]; },
+      renewToken: async () => "renewed" as const,
+    };
+    return f;
+  }
+
+  test("a writer's start label posts the opening handoff and adds the step label", async () => {
+    const c = fake([], "open", ["centaur:triage"], { alice: "write" });
+    c.events = [ev(1, "centaur:triage", "alice")];
+    const r = await runPass(c, ctx, issue);
+    expect(r).toMatchObject({ outcome: "handoff", commentId: 1000 });
+    expect(stateOf(c)).toEqual({ step: "triage", round: 1 });
+    expect(c.labels).toEqual(["centaur:triage"]);
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+    expect(c.comments).toHaveLength(1);
+  });
+
+  test("the latest labeled event decides who started it; admin and maintain count", async () => {
+    for (const permission of ["admin", "maintain"]) {
+      const c = fake([], "open", ["centaur:triage"], { alice: permission, bob: "read" });
+      c.events = [ev(1, "centaur:triage", "bob"), ev(2, "centaur:other", "bob"), ev(3, "centaur:triage", "bob", "unlabeled"), ev(4, "centaur:triage", "alice")];
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+    }
+  });
+
+  test("a reader's start is refused: label removed, one note, none twice for the same event", async () => {
+    const c = fake([], "open", ["centaur:triage"], { bob: "read" });
+    c.events = [ev(7, "centaur:triage", "bob")];
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_handoff" });
+    expect(c.labels).toEqual([]);
+    expect(c.comments).toHaveLength(1);
+    expect(c.comments[0]!.body).toContain("write access");
+    expect(c.comments[0]!.body.trim().endsWith("<!-- centaur-start-refused: 7 -->")).toBe(true);
+    // the label comes back for the same event (a failed removal, say): no second note
+    c.labels = ["centaur:triage"];
+    await runPass(c, ctx, issue);
+    expect(c.comments).toHaveLength(1);
+    expect(c.labels).toEqual([]);
+    // a new event gets its own note
+    c.labels = ["centaur:triage"];
+    c.events.push(ev(8, "centaur:triage", "bob"));
+    await runPass(c, ctx, issue);
+    expect(c.comments).toHaveLength(2);
+    expect(c.comments[1]!.body).toContain("centaur-start-refused: 8");
+  });
+
+  test("an unknown actor or no event starts nothing", async () => {
+    const a = fake([], "open", ["centaur:triage"]);
+    a.events = [ev(1, "centaur:triage", "stranger")];
+    expect(await runPass(a, ctx, issue)).toMatchObject({ outcome: "nothing" });
+    expect(a.comments).toHaveLength(1); // the refusal note
+    const b = fake([], "open", ["centaur:triage"]);
+    expect(await runPass(b, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_handoff" });
+    expect(b.comments).toHaveLength(0);
+    expect(b.labels).toEqual(["centaur:triage"]);
+  });
+
+  test("an issue without the start label and without a handoff stays untouched", async () => {
+    const c = fake();
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_handoff" });
+    expect(c.comments).toHaveLength(0);
+  });
+
+  test("a start starts the agent job of the start step", async () => {
+    const j = jobs();
+    const c = fake([], "open", ["centaur:triage"], { alice: "write" });
+    c.events = [ev(1, "centaur:triage", "alice")];
+    await runPass(c, { ...ctx, workflow: { ...workflow, start: "build" }, jobs: j }, issue);
+    expect(j.ensured).toEqual([]); // label centaur:triage isn't the start label of this workflow: nothing starts
+    c.labels = ["centaur:build"];
+    c.events = [ev(2, "centaur:build", "alice")];
+    await runPass(c, { ...ctx, workflow: { ...workflow, start: "build" }, jobs: j }, issue);
+    expect(j.ensured).toEqual([{ step: "build", round: 1 }]);
+  });
+
+  test("a step label follows each kind of handoff and the old one goes", async () => {
+    // next step
+    const a = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    await runPass(a, ctx, issue);
+    expect(a.labels).toEqual(["centaur:agent_review"]);
+    // sent back
+    const b = fake([handoff(10, { step: "agent_review", round: 1 }), agent(11, "Reviewer", "agent_review", "/changes_requested", code(10))]);
+    await runPass(b, ctx, issue);
+    expect(b.labels).toEqual(["centaur:build"]);
+    // need_input answered: same step, label kept
+    const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/need_input", code(10)), human(12, "maya", "Use 2.")], "open", ["centaur:need-input"], { maya: "write" });
+    await runPass(c, ctx, issue);
+    expect(c.labels).toEqual(["centaur:build"]);
+    // checks failed: back to last_push
+    const sha = "a".repeat(40);
+    const d = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    d.pr = { number: 4, state: "open", head: sha, headAuthor: BOT };
+    d.checks = "failed";
+    expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
+    expect(d.labels).toEqual(["centaur:build"]);
+    // the person step after agent_review
+    const e = fake([handoff(10, { step: "agent_review", round: 1 }), agent(11, "Reviewer", "agent_review", "/review_passed", code(10))]);
+    await runPass(e, ctx, issue);
+    expect(e.labels).toEqual(["centaur:maintainer_review"]);
+  });
+
+  test("a job that ended and restarted keeps the step label", async () => {
+    const j = { ...jobs(), jobStatus: async () => ({ state: "failed" as const, reason: "boom" }) };
+    const c = fake([handoff(10, { step: "build", round: 1 })]);
+    await runPass(c, { ...ctx, jobs: j }, issue);
+    expect(c.labels).toContain("centaur:paused");
+    c.labels = c.labels.filter((l) => l !== "centaur:paused");
+    expect(await runPass(c, { ...ctx, jobs: j }, issue)).toMatchObject({ outcome: "handoff" });
+    expect(c.labels).toEqual(["centaur:build"]);
+  });
+
+  test("built-in labels are never step labels", async () => {
+    expect(stepLabel("paused")).toBeUndefined();
+    expect(stepLabel("misses")).toBeUndefined();
+    expect(stepLabel("build")).toBe("centaur:build");
+    expect(BUILT_IN_LABELS).toEqual(["centaur:paused", "centaur:need-input", "centaur:misses"]);
+  });
+
+  test("parked: the step label was removed; jobs stop, nothing else happens", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    c.labels = [];
+    const r = await runPass(c, { ...ctx, jobs: j }, issue);
+    expect(r).toEqual({ outcome: "nothing", reason: "parked", marked: [], replied: [] });
+    expect(j.stops).toBe(1);
+    expect(j.ensured).toEqual([]);
+    expect(c.comments).toHaveLength(2);
+    expect(c.labels).toEqual([]);
+  });
+
+  test("parked: a built-in label doesn't count as the step label", async () => {
+    const c = fake([handoff(10, { step: "build", round: 1 })]);
+    c.labels = ["centaur:need-input", "centaur:misses"];
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "parked" });
+  });
+
+  test("restart from parked: start label by a writer posts triage round 1 with the chain kept", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 2 }), agent(11, "Developer", "build", "/pr_ready", code(10))], "open", [], { alice: "write" });
+    c.labels = ["centaur:triage"];
+    c.events = [ev(5, "centaur:triage", "alice")];
+    expect(await runPass(c, { ...ctx, jobs: j }, issue)).toMatchObject({ outcome: "handoff", commentId: 1000 });
+    expect(stateOf(c)).toEqual({ step: "triage", round: 1, previous: 10 });
+    expect(c.labels).toEqual(["centaur:triage"]);
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+  });
+
+  test("restart from parked by a reader is refused and the issue stays parked", async () => {
+    const c = fake([handoff(10, { step: "build", round: 1 })], "open", [], { bob: "read" });
+    c.labels = ["centaur:triage"];
+    c.events = [ev(5, "centaur:triage", "bob")];
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "parked" });
+    expect(c.labels).toEqual([]);
+    expect(c.comments).toHaveLength(2);
+    expect(c.comments[1]!.body).toContain("centaur-start-refused: 5");
+  });
+
+  test("a closed issue still wins over start and parking; so does paused", async () => {
+    const a = fake([], "closed", ["centaur:triage"], { alice: "write" });
+    a.events = [ev(1, "centaur:triage", "alice")];
+    expect(await runPass(a, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "closed" });
+    expect(a.comments).toHaveLength(0);
+    const b = fake([handoff(10, { step: "build", round: 1 })], "closed");
+    b.labels = [];
+    expect(await runPass(b, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "closed" });
+    const p = fake([handoff(10, { step: "build", round: 1 })], "open", ["centaur:paused"]);
+    expect(await runPass(p, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
   });
 });

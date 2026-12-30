@@ -7,14 +7,14 @@ import { writeHandoff } from "./handoff.js";
 import type { HandoffState } from "./handoff.js";
 import { readResultComment } from "./result-comment.js";
 import type { ExpectedResult } from "./result-comment.js";
+import { NEED_INPUT_LABEL, PAUSED_LABEL, checkStart, isParked, stepLabel } from "./entry.js";
 import type { JobStarter } from "./job-starter.js";
 import type { Role } from "./role.js";
 import { show } from "./show.js";
 import { nextState } from "./transition.js";
 import type { Workflow } from "./workflow.js";
 
-export const PAUSED_LABEL = "centaur:paused";
-export const NEED_INPUT_LABEL = "centaur:need-input";
+export { PAUSED_LABEL, NEED_INPUT_LABEL };
 
 /** Results every agent may give; the orchestrator handles them, not the workflow. */
 export const BUILT_IN_RESULTS: readonly string[] = ["need_input", "limit_reached", "merge_conflict", "checks_failed"];
@@ -41,7 +41,7 @@ export interface PassContext {
 }
 
 export type Outcome =
-  | { outcome: "nothing"; reason: "closed" | "paused" | "no_handoff" | "no_result" }
+  | { outcome: "nothing"; reason: "closed" | "paused" | "parked" | "no_handoff" | "no_result" }
   | { outcome: "paused" }
   | { outcome: "job_ended"; commentId: number }
   | { outcome: "built_in"; result: string; commentId: number }
@@ -132,6 +132,24 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   };
 
   const info = await client.getIssue(issue);
+
+  /**
+   * The one place that posts a handoff. Adds the label of the new step before posting (a failure then leaves the old
+   * label in place, so the issue isn't taken for parked) and removes the label of the step `from` after.
+   */
+  const postHandoff = async (state: HandoffState, from: string | undefined, extra: { checks?: { pr: number; head: string }; restarted?: boolean } = {}): Promise<{ id: number; url: string }> => {
+    const roleName = context.workflow.steps[state.step]!.role;
+    if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
+    const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
+    const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, ...extra });
+    const label = stepLabel(state.step);
+    if (label !== undefined && !info.labels.includes(label)) await client.addLabel(issue, label);
+    const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+    const old = from !== undefined && from !== state.step ? stepLabel(from) : undefined;
+    if (old !== undefined && old !== label) await client.removeLabel(issue, old);
+    return posted;
+  };
+
   if (info.state === "closed") {
     await stopAll();
     return done({ outcome: "nothing", reason: "closed" });
@@ -171,6 +189,28 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     }
     await stopAll();
     return done({ outcome: "paused" });
+  }
+
+  // Starting, restarting and parking (see entry.ts).
+  const parked = assessment.kind === "handoff" && isParked(assessment.handoff.state.step, info.labels);
+  if (assessment.kind === "no_handoff" || parked) {
+    const start = await checkStart(client, context.workflow, issue, info.labels, comments);
+    if (start.kind === "allowed") {
+      const state: HandoffState = { step: context.workflow.start, round: 1 };
+      let from: string | undefined;
+      if (assessment.kind === "handoff") {
+        state.previous = assessment.handoff.commentId;
+        from = assessment.handoff.state.step;
+      }
+      const posted = await postHandoff(state, from);
+      if (info.labels.includes(NEED_INPUT_LABEL)) await client.removeLabel(issue, NEED_INPUT_LABEL);
+      await moveOn(posted.id, state);
+      return done({ outcome: "handoff", commentId: posted.id });
+    }
+  }
+  if (parked) {
+    await stopAll();
+    return done({ outcome: "nothing", reason: "parked" });
   }
   if (assessment.kind === "no_handoff") return done({ outcome: "nothing", reason: "no_handoff" });
 
@@ -212,16 +252,10 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
         // The job ended, a person removed the pause: the same step starts again with fresh limits.
         const state: HandoffState = { ...latest.state, previous: latest.commentId };
         const checks = state.result === "checks_failed" && state.head !== undefined ? await client.findPullRequest(`centaur/issue-${issue}`) : undefined;
-        const people = Object.hasOwn(context.people, step.role) ? context.people[step.role]! : [];
-        const text = writeHandoff({
-          state,
-          workflow: context.workflow,
-          role,
-          people,
+        const posted = await postHandoff(state, latest.state.step, {
           restarted: true,
           ...(checks !== undefined ? { checks: { pr: checks.number, head: state.head! } } : {}),
         });
-        const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
         await moveOn(posted.id, state);
         return done({ outcome: "handoff", commentId: posted.id });
       }
@@ -276,11 +310,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     if (lastPush !== undefined) next.last_push = lastPush;
     if (tracked.head !== undefined) next.head = tracked.head;
     next.previous = assessment.handoff.commentId;
-    const roleName = step.role;
-    if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
-    const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
-    const text = writeHandoff({ state: next, workflow: context.workflow, role: context.roles[roleName]!, people });
-    const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+    const posted = await postHandoff(next, state.step);
     if (hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
     await moveOn(posted.id, next);
     return done({ outcome: "need_input_answered", commentId: posted.id });
@@ -355,11 +385,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
         checks_failures: failures,
       };
       failedChecks = { pr: pr.number, head: pr.head };
-      const roleName = context.workflow.steps[lastPush]!.role;
-      if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(lastPush)}.`);
-      const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
-      const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, checks: failedChecks });
-      const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+      const posted = await postHandoff(state, current.step, { checks: failedChecks });
       await moveOn(posted.id, state);
       return done({ outcome: "checks_failed", commentId: posted.id });
     }
@@ -375,11 +401,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   const state: HandoffState = { ...transition.state, previous: assessment.handoff.commentId };
   if (tracked.lastPush !== undefined) state.last_push = tracked.lastPush;
   if (tracked.head !== undefined) state.head = tracked.head;
-  const roleName = context.workflow.steps[state.step]!.role;
-  if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
-  const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
-  const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people });
-  const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+  const posted = await postHandoff(state, current.step);
   await moveOn(posted.id, state);
   return done({ outcome: "handoff", commentId: posted.id });
 }

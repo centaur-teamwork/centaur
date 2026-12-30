@@ -68,6 +68,22 @@ describe("listComments", () => {
   });
 });
 
+describe("listIssueEvents", () => {
+  test("follows pages and keeps only id, event, label, actor and time", async () => {
+    const next = `${BASE}/issues/5/events?per_page=100&page=2`;
+    const { calls, client } = fake([
+      { body: [{ id: 11, event: "labeled", label: { name: "centaur:triage", color: "fff" }, actor: { login: "ann", type: "User" }, created_at: "2026-01-01T10:00:00Z", extra: 1 }], link: `<${next}>; rel="next"` },
+      { body: [{ id: 12, event: "closed", actor: null, created_at: "2026-01-02T10:00:00Z" }] },
+    ]);
+    expect(await client.listIssueEvents(5)).toEqual([
+      { id: 11, event: "labeled", label: "centaur:triage", actor: "ann", createdAt: "2026-01-01T10:00:00Z" },
+      { id: 12, event: "closed", label: "", actor: "", createdAt: "2026-01-02T10:00:00Z" },
+    ]);
+    expect(calls.map((c) => c.url)).toEqual([`${BASE}/issues/5/events?per_page=100`, next]);
+    await expect(client.listIssueEvents(0)).rejects.toThrow();
+  });
+});
+
 const SHA = "c".repeat(40);
 const run = (conclusion: string | null, status = "completed") => ({ status, conclusion });
 const checks = (runs: unknown[], state: string, total: number) => [{ body: { check_runs: runs } }, { body: { state, total_count: total } }];

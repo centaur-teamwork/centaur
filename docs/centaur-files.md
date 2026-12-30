@@ -79,7 +79,9 @@ The workflow doesn't say which steps happen on a pull request; Centaur sees whet
 | `learning.issues_before_fix` | The retrospective logs a fix once the same kind of miss has happened in this many different issues. At least `1`; default `3`. A missing fact is always logged at the first miss. |
 | `learning.model` | The model the retrospective uses. Default `claude-sonnet-5-5`. |
 | `learning.limits` | `run_time` and `spend_usd` for one retrospective. Default `20m` and `2`. |
-| `preamble.custom`, `preamble.file` | Replaces Centaur's preamble with a file in the repository. Leave it out unless you must fix a gap. |
+| `preamble.custom`, `preamble.file` | Replaces Centaur's preamble with a file in the repository; `file` is relative to the repository root, not to `.centaur/`. Leave it out unless you must fix a gap. |
+
+Centaur refuses any file in `.centaur/` (and the preamble file) larger than 1 MB.
 
 Durations are written like `45m`, `2h` or `3d`.
 

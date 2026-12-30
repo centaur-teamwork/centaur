@@ -117,7 +117,7 @@ CENTAUR_GITHUB_TOKEN=<installation token> \
 CENTAUR_KEY_FILE=<path of the key file> \
 CENTAUR_ORCHESTRATOR_LOGIN=<the orchestrator App's bot login> \
 CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
-  node packages/orchestrator/dist/cli.js pass <issue> --repo <owner/name> --config <dir> [--dry-run]
+  node packages/orchestrator/dist/cli.js pass <issue> --repo <owner/name> [--config <dir>] [--dry-run]
 ```
 
 - `CENTAUR_GITHUB_TOKEN` is an installation token of the **orchestrator App** that you made yourself; `pass` never creates tokens (`run` does, see below).
@@ -125,7 +125,13 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
 - `CENTAUR_ORCHESTRATOR_LOGIN` is the bot login of the orchestrator App, which posts handoffs, for example
   `centaur-teamwork-orchestrator[bot]`. `CENTAUR_AGENT_LOGIN` is the bot login of the agent App, for example
   `centaur-teamwork-agent[bot]`. Both are required.
-- `--config` is a directory laid out like `.centaur/` (`centaur.yaml`, `workflow.yaml`, `roles/*.md`).
+- `--config` is a directory laid out like `.centaur/` (`centaur.yaml`, `workflow.yaml`, `roles/*.md`). Without it, `pass`
+  reads `.centaur/` from the **default branch** of `--repo` on GitHub, with `CENTAUR_GITHUB_TOKEN` (the App needs
+  Contents: read). It finds the branch from the repository's `default_branch`, takes the branch's head commit, and reads
+  every file at that one commit, so a push during the read can't mix two versions. There is no option or variable to
+  name another branch. The same checks and messages apply as for a local folder. If `.centaur/` is missing, the error
+  is `.centaur/ not found on <branch>`; a file over 1 MB (1 048 576 bytes) is refused with an error naming it. A GitHub
+  error (not a problem in the files) exits with status 1 and one line.
 - The command prints the report as JSON on one line. With `--dry-run` it reads from GitHub but only prints each
   write it would make, one per line, before the report.
 - **Starting jobs.** When the issue's latest handoff is for an agent step and has no result, the pass makes sure its
@@ -135,8 +141,8 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   `CENTAUR_AGENT_APP_ID` and `CENTAUR_AGENT_KEY_FILE` (the agent App's ID and private key, PEM),
   `CENTAUR_JOB_KEY_SECRET_FILE` (the AI proxy's job-key secret). Optional: `CENTAUR_NAMESPACE` (default `centaur`) and
   `CENTAUR_KUBE_API` (unset: the Kubernetes API in the cluster; otherwise for example `http://127.0.0.1:8001` for
-  `kubectl proxy`). The prompt uses Centaur's `prompts/preamble.md`, or `preamble.file` (relative to the parent of
-  `--config`) when `preamble.custom` is true. With `--dry-run` it prints `start job <name>` and makes no token and no
+  `kubectl proxy`). The prompt uses Centaur's `prompts/preamble.md`, or `preamble.file` (relative to the repository root:
+  the parent of `--config`, or the root on GitHub) when `preamble.custom` is true. With `--dry-run` it prints `start job <name>` and makes no token and no
   Kubernetes object. The token, the job key and the two secret files are never printed.
 - **Job life cycle.** A job starts after the handoff for an agent step. It stops, and its GitHub token is revoked, when
   the work moves on (the pass posts the next handoff), or the issue is paused or closed. Stopping revokes the token
@@ -158,7 +164,7 @@ CENTAUR_ORCHESTRATOR_KEY_FILE=<path of the orchestrator App's private key (PEM)>
 CENTAUR_KEY_FILE=<path of the key file> \
 CENTAUR_ORCHESTRATOR_LOGIN=<the orchestrator App's bot login> \
 CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
-  node packages/orchestrator/dist/cli.js run --repo <owner/name> --config <dir> [--interval 1m]
+  node packages/orchestrator/dist/cli.js run --repo <owner/name> [--config <dir>] [--interval 1m]
 ```
 
 - `run` makes its own installation token from `CENTAUR_ORCHESTRATOR_APP_ID` and `CENTAUR_ORCHESTRATOR_KEY_FILE` (no
@@ -179,8 +185,17 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
 - **Rate limits.** A 403 or 429 with `x-ratelimit-remaining: 0` or `retry-after` ends the cycle. The next cycle waits
   for the longer of the interval and the later of `retry-after` and `x-ratelimit-reset` (at most 15 minutes), and
   `{"event":"rate_limited","waitMs":…}` is logged. A 403 or 429 without those headers is an ordinary error.
+- **Config.** With `--config`, `run` reads the folder once at startup; an invalid one is an error and `run` exits with
+  status 1. Without it, `run` reads `.centaur/` from the default branch (see `pass`), and each cycle first compares the
+  branch's head commit with the one its config came from (two requests); only a different commit makes it read and
+  check the files again, and `{"event":"config_loaded","branch":…,"sha":…}` is logged. The new config takes effect
+  from the next cycle on, never in the middle of one. If a new commit's config is invalid, `run` keeps the last good
+  config and logs `{"event":"config_invalid","branch","sha","problems"}` once for that commit. If there is no good
+  config yet (at startup, or the first commit is invalid, or `.centaur/` is missing), each cycle logs
+  `{"event":"no_config"}` and passes no issue until a commit fixes it. A failed read (GitHub error, rate limit, network)
+  keeps the last good config, logs `{"event":"config_read_failed","error":…}`, and is tried again on the next cycle.
 - **Output.** Stdout gets one JSON line per event, each with `time`: `cycle_start`; `{issue, report}` per pass;
-  `{issue?, error}` per error (the message only, one line); `cycle_end` with `issues` and `ms`; `rate_limited`;
+  `{issue?, error}` per error (the message only, one line); `cycle_end` with `issues` and `ms`; `rate_limited`; the config events above;
   `stopping`. Tokens and keys are removed from every line, including error messages.
 - **Stopping.** On the first SIGTERM or SIGINT the pass in progress finishes, `stopping` is logged and `run` exits
   with status 0; during a wait it exits at once. A second signal exits at once with status 1.

@@ -8,6 +8,11 @@ import type { ChecksResult, GitHubClient, GitHubComment, HandoffState, PullReque
 import { main } from "../src/cli.js";
 import type { CliIo } from "../src/cli.js";
 import type { JobStarterOptions, KubeClient } from "../src/index.js";
+import { createRepoReader } from "../src/index.js";
+import { fakeRepo, templateFiles } from "./fake-repo.js";
+import type { FakeRepo } from "./fake-repo.js";
+
+const without = (files: Record<string, string>, ...paths: string[]) => Object.fromEntries(Object.entries(files).filter(([k]) => !paths.includes(k)));
 
 const TOKEN = "ghs_secrettoken123";
 const BOT = "centaur-app[bot]";
@@ -147,7 +152,7 @@ describe("cli", () => {
   test("bad arguments give status 1", async () => {
     expect((await run(["pass", "abc", "--repo", repo, "--config", dir], fake([]))).code).toBe(1);
     expect((await run(["pass", "1", "--repo", "bad", "--config", dir], fake([]))).code).toBe(1);
-    expect((await run(["pass", "1", "--repo", repo], fake([]))).code).toBe(1);
+    expect((await run(["pass", "1", "--config", dir], fake([]))).code).toBe(1);
   });
 
   test("a broken config gives status 1", async () => {
@@ -337,7 +342,7 @@ describe("cli run", () => {
     expect((await runCmd({ argv: runArgs("--interval", "15s") })).sleeps).toEqual([15_000]);
     for (const argv of [
       runArgs("--interval", "14s"), runArgs("--interval", "0m"), runArgs("--interval", "1x"),
-      ["run", "--config", dir], ["run", "--repo", repo], ["run", "--repo", "bad", "--config", dir],
+      ["run", "--config", dir], ["run", "--repo", "bad", "--config", dir],
       [...runArgs(), "--dry-run"], [...runArgs(), "7"],
     ]) {
       const r = await runCmd({ argv });
@@ -427,5 +432,206 @@ describe("cli run", () => {
     const r = await runCmd({ extra: { readFile: async () => new Uint8Array(3) } });
     expect(r.code).toBe(1);
     expect(r.sleeps).toEqual([]);
+  });
+});
+
+describe("cli: config from GitHub (no --config)", () => {
+  const SECRET_TOKEN = "ghs_" + "a".repeat(30);
+  const RUN_ENV = { CENTAUR_ORCHESTRATOR_APP_ID: "77", CENTAUR_ORCHESTRATOR_KEY_FILE: "/orch.pem", CENTAUR_GITHUB_TOKEN: undefined };
+  const orchKey = "-----BEGIN PRIVATE KEY-----\nSECRETPEMBODY\n-----END PRIVATE KEY-----\n";
+  const readerIo = (r: FakeRepo, tokens: string[] = []): Partial<CliIo> => ({
+    createRepoReader: (o) => { tokens.push(o.token); return createRepoReader({ ...o, fetch: r.fetch }); },
+  });
+  const passArgs = (...more: string[]) => ["pass", String(issue), "--repo", repo, ...more];
+  const bad = { ".centaur/workflow.yaml": "not: [valid" };
+
+  test("AC-1: pass reads the config from the default branch with the token, and runs", async () => {
+    const r = fakeRepo();
+    const tokens: string[] = [];
+    const res = await run(passArgs(), fake(handoffComments()), {}, key, readerIo(r, tokens));
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.out[0]!)).toMatchObject({ outcome: "handoff" });
+    expect(tokens).toEqual([TOKEN]);
+    expect(r.urls.some((u) => u.includes("/contents/.centaur/workflow.yaml"))).toBe(true);
+  });
+
+  test("AC-1: --dry-run still works and writes nothing", async () => {
+    const c = fake(handoffComments());
+    const res = await run(passArgs("--dry-run"), c, {}, key, readerIo(fakeRepo()));
+    expect(res.code).toBe(0);
+    expect(c.writes).toBe(0);
+  });
+
+  test("AC-4: there is no option to name a branch", async () => {
+    const r = fakeRepo();
+    const res = await run(passArgs("--branch", "feature"), fake([]), {}, key, readerIo(r));
+    expect(res.code).toBe(2);
+    expect(r.urls).toEqual([]);
+    expect((await run(["run", "--repo", repo, "--ref", "x"], fake([]), {}, key, readerIo(r))).code).toBe(2);
+  });
+
+  test("AC-4: a different .centaur/ on another branch has no effect", async () => {
+    const r = fakeRepo();
+    r.commit("feature", { ".centaur/workflow.yaml": "not: [valid" });
+    expect((await run(passArgs(), fake(handoffComments()), {}, key, readerIo(r))).code).toBe(0);
+  });
+
+  test("AC-5: no .centaur/ gives status 1 and the error names the branch", async () => {
+    const res = await run(passArgs(), fake([]), {}, key, readerIo(fakeRepo("trunk", { "README.md": "x" })));
+    expect(res.code).toBe(1);
+    expect(res.err.join("\n")).toContain(".centaur/ not found on trunk");
+  });
+
+  test("AC-12: an invalid config gives status 1 and every problem", async () => {
+    const files = { ...without(templateFiles(), ".centaur/roles/reviewer.md"), ".centaur/centaur.yaml": "version: 2\n" };
+    const res = await run(passArgs(), fake([]), {}, key, readerIo(fakeRepo("main", files)));
+    expect(res.code).toBe(1);
+    const text = res.err.join("\n");
+    expect(text).toContain("centaur.yaml:");
+    expect(text).toContain("roles/reviewer.md");
+  });
+
+  test("AC-13/14: a GitHub error or a network error gives status 1 without the token", async () => {
+    const r = fakeRepo();
+    r.failing.set("/contents/", 500);
+    const a = await run(passArgs(), fake([]), {}, key, readerIo(r));
+    expect(a.code).toBe(1);
+    expect(a.err.join("\n")).toContain("500");
+    const r2 = fakeRepo();
+    r2.onRequest = () => { throw new TypeError(`fetch failed for ${TOKEN}`); };
+    const b = await run(passArgs(), fake([]), {}, key, readerIo(r2));
+    expect(b.code).toBe(1);
+    expect(b.err.join("\n")).not.toContain(TOKEN);
+  });
+
+  test("AC-7: a custom preamble from the repository reaches the job starter", async () => {
+    const files = { ...templateFiles(), ".centaur/centaur.yaml": templateFiles()[".centaur/centaur.yaml"]! + "\npreamble:\n  custom: true\n  file: docs/own.md\n", "docs/own.md": "OWN PREAMBLE" };
+    let preamble: string | undefined;
+    const env = { CENTAUR_AGENT_IMAGE: "img:1", CENTAUR_JOB_TEMPLATE: "/tpl", CENTAUR_AGENT_APP_ID: "1", CENTAUR_AGENT_KEY_FILE: "/ak", CENTAUR_JOB_KEY_SECRET_FILE: "/jk" };
+    const tpl = readFileSync(new URL("../../../deploy/agent-job/job.yaml", import.meta.url), "utf8");
+    const texts: Record<string, string> = { "/ak": "-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n", "/jk": "cd".repeat(32), "/tpl": tpl };
+    const res = await run(passArgs(), fake(handoffComments()), env, key, {
+      ...readerIo(fakeRepo("main", files)),
+      readFile: async (p) => (p === "/k" ? key : Buffer.from(texts[p] ?? "")),
+      createKube: () => ({}) as KubeClient,
+      createJobStarter: (o) => {
+        preamble = o.preamble;
+        return { ensureJob: async () => "started" as const, jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], renewToken: async () => "fresh" as const };
+      },
+    });
+    expect(res.code).toBe(0);
+    expect(preamble).toBe("OWN PREAMBLE");
+  });
+
+  describe("run", () => {
+    /** `onSleep(n)` runs after cycle n, before the next. */
+    async function runGh(opts: { repoFake: FakeRepo; cycles: number; onSleep?: (n: number) => void; client?: ReturnType<typeof fake>; tokens?: string[] }) {
+      const out: string[] = [];
+      const err: string[] = [];
+      let handler: (() => void) | undefined;
+      let n = 0;
+      const client = opts.client ?? fake(handoffComments());
+      const io: CliIo = {
+        stdout: (l) => out.push(l),
+        stderr: (l) => err.push(l),
+        readFile: async (p) => (p === "/orch.pem" ? Buffer.from(orchKey) : key),
+        createClient: () => client,
+        createKube: () => ({ listJobs: async () => [] }) as unknown as KubeClient,
+        createJobStarter: () => { throw new Error("no job starter in this test"); },
+        mintToken: async () => ({ token: SECRET_TOKEN, expiresAt: new Date("2026-01-01T01:00:00Z") }),
+        now: () => new Date("2026-01-01T00:00:00Z"),
+        sleep: async () => { n++; opts.onSleep?.(n); if (n >= opts.cycles) handler?.(); },
+        onSignal: (h) => { handler = h; return () => {}; },
+        exit: (code) => { throw new Error("exit " + code); },
+        ...readerIo(opts.repoFake, opts.tokens),
+      };
+      const env = { CENTAUR_KEY_FILE: "/k", CENTAUR_ORCHESTRATOR_LOGIN: ORCH, CENTAUR_AGENT_LOGIN: BOT, ...RUN_ENV };
+      const code = await main(["run", "--repo", repo], env, io);
+      return { code, out, err, client, logs: out.map((l) => JSON.parse(l) as Record<string, unknown>) };
+    }
+    const reads = (r: FakeRepo) => r.urls.filter((u) => u.includes("/contents/")).length;
+    const withIssue = () => {
+      const c = fake(handoffComments());
+      const asked: string[] = [];
+      (c as GitHubClient).listOpenIssuesWithLabel = async (l) => { asked.push(l); return l === "centaur:build" ? [issue] : []; };
+      return { c, asked };
+    };
+
+    test("AC-9: reads on the first cycle, again only after a new commit; logs one line per load; the reader uses the minted token", async () => {
+      const r = fakeRepo();
+      const { c } = withIssue();
+      const tokens: string[] = [];
+      let afterFirst = 0;
+      let sha2 = "";
+      const res = await runGh({ repoFake: r, cycles: 3, client: c, tokens, onSleep: (n) => {
+        if (n === 1) afterFirst = reads(r);
+        if (n === 2) { expect(reads(r)).toBe(afterFirst); sha2 = r.commit("main", templateFiles()); }
+      } });
+      expect(res.code).toBe(0);
+      expect(reads(r)).toBe(2 * afterFirst);
+      const loaded = res.logs.filter((l) => l["event"] === "config_loaded");
+      expect(loaded.map((l) => l["sha"])).toEqual(["a".repeat(39) + "1", sha2]);
+      expect(tokens.every((t) => t === SECRET_TOKEN)).toBe(true);
+      expect(res.logs.filter((l) => l["issue"] === issue)).toHaveLength(3);
+    });
+
+    test("AC-10: a bad commit keeps the last good config, is logged once, and a fix is picked up", async () => {
+      const r = fakeRepo();
+      const { c, asked } = withIssue();
+      const res = await runGh({ repoFake: r, cycles: 5, client: c, onSleep: (n) => {
+        if (n === 1) r.commit("main", { ...templateFiles(), ...bad });
+        if (n === 4) r.commit("main", templateFiles());
+      } });
+      expect(res.logs.filter((l) => l["event"] === "config_invalid")).toHaveLength(1);
+      expect(res.logs.filter((l) => l["event"] === "config_loaded")).toHaveLength(2);
+      expect(res.logs.filter((l) => l["event"] === "no_config")).toEqual([]);
+      expect(res.logs.filter((l) => l["issue"] === issue)).toHaveLength(5);
+      expect(asked.length).toBeGreaterThan(0);
+    });
+
+    test("AC-11: starting with a bad config passes nothing until a commit fixes it", async () => {
+      const r = fakeRepo("main", { ...templateFiles(), ...bad });
+      const { c, asked } = withIssue();
+      let askedBeforeFix = -1;
+      const res = await runGh({ repoFake: r, cycles: 3, client: c, onSleep: (n) => {
+        if (n === 2) { askedBeforeFix = asked.length; r.commit("main", templateFiles()); }
+      } });
+      expect(res.code).toBe(0);
+      expect(askedBeforeFix).toBe(0);
+      expect(res.logs.filter((l) => l["event"] === "no_config")).toHaveLength(2);
+      expect(res.logs.filter((l) => l["event"] === "config_invalid")).toHaveLength(1);
+      expect(res.logs.filter((l) => l["issue"] === issue)).toHaveLength(1);
+    });
+
+    test("AC-5: no .centaur/ in the repository is logged and nothing is passed", async () => {
+      const r = fakeRepo("trunk", { "README.md": "x" });
+      const res = await runGh({ repoFake: r, cycles: 1 });
+      expect(res.code).toBe(0);
+      expect(JSON.stringify(res.logs)).toContain(".centaur/ not found on trunk");
+    });
+
+    test("AC-13/14: GitHub and network errors don't stop run, and no log line holds the token", async () => {
+      const r = fakeRepo();
+      const { c, asked } = withIssue();
+      r.onRequest = (u) => { if (u.includes("/contents/")) throw new TypeError(`fetch failed ${SECRET_TOKEN}`); };
+      const res = await runGh({ repoFake: r, cycles: 2, client: c, onSleep: (n) => { if (n === 1) r.onRequest = undefined; } });
+      expect(res.code).toBe(0);
+      const failed = res.logs.filter((l) => l["event"] === "config_read_failed");
+      expect(failed).toHaveLength(1);
+      expect(res.out.join("\n") + res.err.join("\n")).not.toContain(SECRET_TOKEN);
+      expect(res.out.join("\n")).toContain("***");
+      // The same commit is read again on the next cycle, and then used.
+      expect(asked.length).toBeGreaterThan(0);
+      expect(res.logs.filter((l) => l["event"] === "config_loaded")).toHaveLength(1);
+    });
+
+    test("AC-13: a 403 on the head check at startup is logged; the loop goes on", async () => {
+      const r = fakeRepo();
+      r.failing.set("/git/ref/", 403);
+      const res = await runGh({ repoFake: r, cycles: 2 });
+      expect(res.code).toBe(0);
+      expect(res.logs.filter((l) => l["event"] === "config_read_failed")).toHaveLength(2);
+      expect(res.logs.filter((l) => l["event"] === "no_config")).toHaveLength(2);
+    });
   });
 });

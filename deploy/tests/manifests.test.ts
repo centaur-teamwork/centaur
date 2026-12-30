@@ -73,6 +73,7 @@ describe("deploy manifests", () => {
   describe.each(pods)("pod $name", ({ spec }) => {
     it("has no service account token and no service links", () => {
       expect(spec["automountServiceAccountToken"]).toBe(false);
+      expect(spec["enableServiceLinks"]).toBe(false);
     });
 
     it("sets non-root and seccomp RuntimeDefault on the pod", () => {

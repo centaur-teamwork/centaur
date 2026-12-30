@@ -20,8 +20,9 @@ Each agent job gets 1 GiB for `home`, 4 GiB for `work` and 2 GiB for `tmp` (a 20
 ephemeral-storage limit of 8 GiB.
 
 **NetworkPolicies need a CNI that enforces them.** Without one they are accepted and silently do nothing. kind's default
-CNI does not enforce them: use a cluster with Calico or Cilium. On kind under WSL, the `nfnetlink_queue` kernel module
-must be loaded (`sudo modprobe nfnetlink_queue`).
+CNI (kindnet) enforces them in current kind versions. On kind under WSL, the `nfnetlink_queue` kernel module must be
+loaded (`sudo modprobe nfnetlink_queue`), or the policies are silently not enforced. The agent job refuses to start while
+direct egress is still open, so a missing policy shows up as a failed job, not as silent access.
 
 ## Build the images and load them into kind
 

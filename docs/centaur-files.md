@@ -69,7 +69,7 @@ The workflow doesn't say which steps happen on a pull request; Centaur sees whet
 |---|---|
 | `version` | `1` |
 | `people.<role>` | GitHub usernames of the people who play a person role. Every role with `kind: human` needs at least one. |
-| `defaults.agent` | `run_time`, `spend_usd` and `questions` for agent roles that don't set their own |
+| `defaults.agent` | `run_time`, `spend_usd` and `questions` for agent roles that don't set their own. A limit set in neither place is `1h`, `5` and `5`. |
 | `defaults.person` | `deadline` and `reminder` for person roles that don't set their own |
 | `defaults.issue.spend_usd` | Total model spend for one issue; no new step starts beyond it |
 | `checks.max_wait` | How long to wait for the required checks on a pull request before the issue pauses. Default `6h`. |

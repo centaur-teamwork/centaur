@@ -97,7 +97,7 @@ TypeScript on Node.js, in one repository. Installed with a Helm chart.
 Build once, then run one pass over one issue as Centaur's **orchestrator App**:
 
 ```sh
-npm run build -w @centaur/orchestrator
+npm run build -w @centaur/ai-proxy -w @centaur/orchestrator   # the orchestrator imports the AI proxy's job-key code
 CENTAUR_GITHUB_TOKEN=<installation token> \
 CENTAUR_KEY_FILE=<path of the key file> \
 CENTAUR_ORCHESTRATOR_LOGIN=<the orchestrator App's bot login> \
@@ -113,6 +113,16 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
 - `--config` is a directory laid out like `.centaur/` (`centaur.yaml`, `workflow.yaml`, `roles/*.md`).
 - The command prints the report as JSON on one line. With `--dry-run` it reads from GitHub but only prints each
   write it would make, one per line, before the report.
+- **Starting jobs.** When the issue's latest handoff is for an agent step and has no result, the pass makes sure its
+  job exists and starts it if not (the pass report then has `"job": "started"` or `"job": "exists"`). This is off
+  unless `CENTAUR_AGENT_IMAGE` is set; then these are also required, and a missing one is an error naming it:
+  `CENTAUR_JOB_TEMPLATE` (path of the job template, for example `deploy/agent-job/job.yaml`),
+  `CENTAUR_AGENT_APP_ID` and `CENTAUR_AGENT_KEY_FILE` (the agent App's ID and private key, PEM),
+  `CENTAUR_JOB_KEY_SECRET_FILE` (the AI proxy's job-key secret). Optional: `CENTAUR_NAMESPACE` (default `centaur`) and
+  `CENTAUR_KUBE_API` (unset: the Kubernetes API in the cluster; otherwise for example `http://127.0.0.1:8001` for
+  `kubectl proxy`). The prompt uses Centaur's `prompts/preamble.md`, or `preamble.file` (relative to the parent of
+  `--config`) when `preamble.custom` is true. With `--dry-run` it prints `start job <name>` and makes no token and no
+  Kubernetes object. The token, the job key and the two secret files are never printed.
 - Exit status 1 means an error (one line, never with the token or key); 2 means an unknown command or option.
 
 ## Keeping this page true

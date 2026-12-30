@@ -207,6 +207,41 @@ describe("deploy manifests", () => {
     });
   });
 
+  describe("orchestrator permissions", () => {
+    const rbac = manifests.filter((d) => d.file.startsWith("orchestrator"));
+    const role = rbac.find((d) => d.obj["kind"] === "Role")!.obj;
+
+    it("has a ServiceAccount, a Role and a RoleBinding in centaur, and no cluster-wide roles", () => {
+      expect(role["metadata"]["name"]).toBe("centaur-orchestrator");
+      expect(role["metadata"]["namespace"]).toBe("centaur");
+      expect(manifests.some((d) => d.obj["kind"] === "ServiceAccount" && d.obj["metadata"]["name"] === "centaur-orchestrator")).toBe(true);
+      const binding = rbac.find((d) => d.obj["kind"] === "RoleBinding")!.obj;
+      expect(binding["roleRef"]).toEqual({ apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "centaur-orchestrator" });
+      expect(binding["subjects"]).toEqual([{ kind: "ServiceAccount", name: "centaur-orchestrator", namespace: "centaur" }]);
+      for (const kind of ["ClusterRole", "ClusterRoleBinding"]) expect(manifests.filter((d) => d.obj["kind"] === kind)).toEqual([]);
+      expect(kustomization.obj["resources"]).toContain("orchestrator/rbac.yaml");
+    });
+
+    it("allows exactly the needed verbs on the needed resources, with no wildcards", () => {
+      const granted = (role["rules"] as Obj[]).flatMap((r) => {
+        for (const field of ["apiGroups", "resources", "verbs"]) expect(r[field], field).not.toContain("*");
+        expect(r["resourceNames"]).toBeUndefined();
+        expect(r["nonResourceURLs"]).toBeUndefined();
+        return (r["apiGroups"] as string[]).flatMap((g) =>
+          (r["resources"] as string[]).flatMap((res) => (r["verbs"] as string[]).map((v) => `${g || "core"} ${res} ${v}`)),
+        );
+      });
+      expect(granted.sort()).toEqual(
+        [
+          ...["create", "get", "list", "delete"].map((v) => `batch jobs ${v}`),
+          ...["create", "get", "patch", "delete"].map((v) => `core configmaps ${v}`),
+          ...["create", "get", "patch", "delete"].map((v) => `core secrets ${v}`),
+          ...["get", "list"].map((v) => `core pods ${v}`),
+        ].sort(),
+      );
+    });
+  });
+
   it("contains no Secret with data", () => {
     for (const d of manifests.filter((x) => x.obj["kind"] === "Secret")) {
       expect(d.obj["data"], d.file).toBeUndefined();

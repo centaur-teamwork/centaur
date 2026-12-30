@@ -1,0 +1,53 @@
+# Centaur settings for this repository. The hosts list below is the team's to maintain: add the hosts your
+# dependencies come from.
+# The workflow is in workflow.yaml and the roles are in roles/.
+
+version: 1
+
+# Who plays each person role: GitHub usernames.
+people:
+  product-owner: ["hitenpatel01"]
+  tech-lead: ["hitenpatel01"]
+  maintainer: ["hitenpatel01"]
+
+# Limits for roles and issues that don't set their own.
+defaults:
+  agent:
+    run_time: 1h
+    spend_usd: 5
+    questions: 5
+  person:
+    deadline: 3d
+    reminder: 2d
+  issue:
+    spend_usd: 25          # total for one issue; no new step starts beyond it
+
+# The required checks on a pull request. Beyond either limit, the issue pauses for a person.
+checks:
+  max_wait: 6h             # how long to wait for the checks to finish
+  max_rounds: 3            # how many times in a row failed checks go back to the agent
+
+# Hosts agents can reach besides GitHub and the AI proxy.
+egress:
+  allowed_hosts:
+    - registry.npmjs.org
+
+# When an issue closes, Centaur's built-in retrospective reads it, records what agents missed, and logs an
+# issue for each fix, which goes through the workflow.
+learning:
+  enabled: true            # false turns the retrospective off, for example to save its cost
+  issues_before_fix: 3     # log a fix once the same kind of miss has happened in this many different issues;
+                           # a missing fact is always logged at the first miss
+  model: claude-sonnet-5-5 # the model the retrospective uses
+  limits:                  # for one retrospective
+    run_time: 20m
+    spend_usd: 2
+
+# Centaur gives every agent a built-in preamble before its role file: whose instructions count, how to ask,
+# and how to end a step. To use your own, uncomment the three lines below and set `custom: true`.
+# Do this only to fix a gap before Centaur's next release.
+# It replaces the built-in preamble completely, so Centaur no longer vouches for how agents behave. Start from
+# a copy of Centaur's preamble and change as little as possible. Token, network and merge limits still apply.
+# preamble:
+#   custom: false
+#   file: <path to the file containing your preamble>   # must be in this repository

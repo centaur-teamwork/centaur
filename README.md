@@ -121,6 +121,7 @@ npm test
 - [Architecture](docs/architecture.md): the components of Centaur and the rules that don't change.
 - [The `.centaur/` files](docs/centaur-files.md): how a team describes its workflow, roles and settings.
 - [Writing role files](docs/writing-roles.md): how to write instructions agents follow.
+- [`.centaur/`](.centaur): this repository's own Centaur configuration. Centaur builds itself with it.
 - [Templates](templates): the default workflow and roles, a starting point for your own.
 
 ## 🤝 Get involved

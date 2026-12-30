@@ -13,6 +13,10 @@ export interface JobEnv {
   gitName: string | undefined;
   gitEmail: string | undefined;
   egressProbe: string | undefined;
+  /** The status comment to post before Pi starts; `undefined` when not wanted or when its variables are incomplete. */
+  status: { repository: string; issue: number; body: string } | undefined;
+  /** Some but not all of the status variables are set (or one is bad): the comment is skipped, and the job still runs. */
+  statusIncomplete: boolean;
 }
 
 export class EnvError extends Error {}
@@ -32,7 +36,15 @@ export function readEnv(env: Record<string, string | undefined>): JobEnv {
   if (thinking !== undefined && !(THINKING_LEVELS as readonly string[]).includes(thinking)) {
     throw new EnvError(`CENTAUR_THINKING must be one of: ${THINKING_LEVELS.join(", ")}`);
   }
+  const repository = nonEmpty(env["CENTAUR_STATUS_REPOSITORY"]);
+  const issue = nonEmpty(env["CENTAUR_STATUS_ISSUE"]);
+  const body = nonEmpty(env["CENTAUR_STATUS_BODY"]);
+  const given = [repository, issue, body].filter((v) => v !== undefined).length;
+  const number = issue !== undefined && /^[1-9][0-9]{0,15}$/.test(issue) ? Number(issue) : undefined;
+  const complete = given === 3 && number !== undefined && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository!);
   return {
+    status: complete ? { repository: repository!, issue: number!, body: body! } : undefined,
+    statusIncomplete: given > 0 && !complete,
     promptFile: env["CENTAUR_PROMPT_FILE"]!,
     model: env["CENTAUR_MODEL"]!,
     aiProxyUrl: env["CENTAUR_AI_PROXY_URL"]!,

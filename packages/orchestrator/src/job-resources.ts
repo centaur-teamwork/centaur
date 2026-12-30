@@ -14,7 +14,7 @@ export class JobResourcesError extends Error {
 type Obj = Record<string, unknown>;
 
 export const REQUIRED_PLACEHOLDERS = ["JOB_NAME", "IMAGE", "PROMPT_CONFIGMAP", "MODEL", "JOB_KEY_SECRET", "GITHUB_TOKEN_SECRET"] as const;
-const OPTIONAL_PLACEHOLDERS = ["THINKING"] as const;
+const OPTIONAL_PLACEHOLDERS = ["THINKING", "STATUS_REPOSITORY", "STATUS_ISSUE", "STATUS_BODY"] as const;
 const KNOWN = new Set<string>([...REQUIRED_PLACEHOLDERS, ...OPTIONAL_PLACEHOLDERS]);
 const EXACT = /^\$\{([A-Z_]+)\}$/;
 const ANY = /\$\{[^}]*\}/;
@@ -42,6 +42,8 @@ export interface JobInput {
   prompt: string;
   jobKey: string;
   gitToken: string;
+  /** The text of the "in progress" status comment the job posts before it starts Pi. Left out: the job posts none. */
+  statusBody?: string;
   /** Marks the job as a retrospective: it gets the label `centaur-kind: retrospective`, which the issue passes leave alone. */
   kind?: "retrospective";
 }
@@ -206,6 +208,9 @@ export function jobResources(template: JobTemplate, input: JobInput): JobResourc
     PROMPT_CONFIGMAP: promptName,
     MODEL: input.model,
     THINKING: input.thinking,
+    STATUS_REPOSITORY: input.statusBody !== undefined ? input.repository : "",
+    STATUS_ISSUE: input.statusBody !== undefined ? String(input.issue) : "",
+    STATUS_BODY: input.statusBody ?? "",
     JOB_KEY_SECRET: keyName,
     GITHUB_TOKEN_SECRET: tokenName,
   }) as KubeObject;

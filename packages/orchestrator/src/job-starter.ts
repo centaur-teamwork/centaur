@@ -34,6 +34,8 @@ export interface EnsureJobInput {
   handoffId: number;
   /** The issue's pull request, if there is one. */
   pullRequest?: number | undefined;
+  /** The text of the "in progress" status comment the job posts before it starts Pi. */
+  statusBody?: string | undefined;
 }
 
 /** The annotation on a job's `-git-token` Secret with the token's expiry (ISO 8601). */
@@ -136,6 +138,7 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
     runTime: string;
     spendUsd: number;
     access: Access;
+    statusBody?: string | undefined;
   }
   async function startJob(input: { repository: string; issue: number; step: string; round: number; handoffId: number; kind?: "retrospective"; plan: () => JobPlan }): Promise<"started" | "exists"> {
     const handoff = String(input.handoffId);
@@ -175,6 +178,7 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
         thinking: plan.thinking,
         runTime: plan.runTime,
         prompt: plan.prompt,
+        ...(plan.statusBody !== undefined ? { statusBody: plan.statusBody } : {}),
         ...(input.kind !== undefined ? { kind: input.kind } : {}),
       };
       if (opts.dryRun !== undefined) {
@@ -256,7 +260,7 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
             jobCode: jobCode(input.key, input.repository, input.issue, input.handoffId),
             limits: { runTime: limits.run_time, spendUsd: limits.spend_usd, questions: limits.questions },
           });
-          return { prompt, model: input.role.model.default, thinking: input.role.model.thinking, runTime: limits.run_time, spendUsd: limits.spend_usd, access: input.role.access };
+          return { prompt, model: input.role.model.default, thinking: input.role.model.thinking, runTime: limits.run_time, spendUsd: limits.spend_usd, access: input.role.access, statusBody: input.statusBody };
         },
       });
     },

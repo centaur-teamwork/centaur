@@ -4,6 +4,8 @@
 #   ${PROMPT_CONFIGMAP}  ConfigMap with the prompt text under the key `prompt`
 #   ${MODEL}             model id, e.g. claude-sonnet-5-5
 #   ${THINKING}          thinking level (off, minimal, low, medium, high, xhigh, max), or "" for Pi's default
+#   ${STATUS_REPOSITORY}, ${STATUS_ISSUE}, ${STATUS_BODY}  the repository, the issue number and the text of the "in progress" comment the job
+#                        posts before it starts Pi; all "" when there is none (optional, like ${THINKING})
 #   ${JOB_KEY_SECRET}    Secret with the signed job key under the key `job-key`
 #   ${GITHUB_TOKEN_SECRET}  Secret with this job's GitHub token under the key `git-token`, mounted at /var/run/centaur
 # This file is not in deploy/kustomization.yaml: it is not applied as it is.
@@ -43,6 +45,12 @@ spec:
               value: "${MODEL}"
             - name: CENTAUR_THINKING
               value: "${THINKING}"
+            - name: CENTAUR_STATUS_REPOSITORY
+              value: "${STATUS_REPOSITORY}"
+            - name: CENTAUR_STATUS_ISSUE
+              value: "${STATUS_ISSUE}"
+            - name: CENTAUR_STATUS_BODY
+              value: "${STATUS_BODY}"
             - name: CENTAUR_AI_PROXY_URL
               value: http://centaur-ai-proxy:8080
             - name: CENTAUR_JOB_KEY

@@ -47,6 +47,7 @@ describe("assessIssue", () => {
       accepted: { name: "pr_ready", url: "u12", commentId: 12 },
       actions: [{ kind: "mark", commentId: 13, reason: expect.any(String), pause: false }],
       broken: [],
+      handoffs: [{ commentId: 10, state: build }],
     });
   });
 

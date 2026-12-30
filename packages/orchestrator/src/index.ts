@@ -26,3 +26,5 @@ export { runPass, PAUSED_LABEL, BUILT_IN_RESULTS } from "./pass.js";
 export type { PassContext, PassReport } from "./pass.js";
 export { loadConfigDir, ConfigDirError } from "./config-dir.js";
 export type { ConfigDir } from "./config-dir.js";
+export { parseJobTemplate, jobResources, withOwner, JobResourcesError, REQUIRED_PLACEHOLDERS } from "./job-resources.js";
+export type { JobTemplate, JobInput, JobResources, KubeObject } from "./job-resources.js";

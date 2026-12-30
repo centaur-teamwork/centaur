@@ -5,7 +5,7 @@
 #   ${MODEL}             model id, e.g. claude-sonnet-5-5
 #   ${THINKING}          thinking level (off, minimal, low, medium, high, xhigh, max), or "" for Pi's default
 #   ${JOB_KEY_SECRET}    Secret with the signed job key under the key `job-key`
-# Fixed, not placeholders: the Secret `centaur-github-token` (key `git-token`) is mounted at /var/run/centaur.
+#   ${GITHUB_TOKEN_SECRET}  Secret with this job's GitHub token under the key `git-token`, mounted at /var/run/centaur
 # This file is not in deploy/kustomization.yaml: it is not applied as it is.
 apiVersion: batch/v1
 kind: Job
@@ -97,4 +97,4 @@ spec:
             name: "${PROMPT_CONFIGMAP}"
         - name: github-token
           secret:
-            secretName: centaur-github-token
+            secretName: "${GITHUB_TOKEN_SECRET}"

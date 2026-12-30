@@ -57,4 +57,21 @@ describe("loadConfigDir", () => {
     await rm(join(dir, "centaur.yaml"));
     expect(await problemsOf()).toContain("centaur.yaml: file is missing");
   });
+
+  test("a custom preamble is read relative to the folder's parent; missing, it is a named problem", async () => {
+    const f = join(dir, "centaur.yaml");
+    await writeFile(f, (await readFile(f, "utf8")) + "\npreamble:\n  custom: true\n  file: own-preamble.md\n");
+    expect(await problemsOf()).toEqual(["own-preamble.md: file is missing (preamble.file)"]);
+    await writeFile(join(dir, "..", "own-preamble.md"), "MINE");
+    try {
+      expect((await loadConfigDir(dir)).preamble).toBe("MINE");
+    } finally {
+      await rm(join(dir, "..", "own-preamble.md"), { force: true });
+    }
+  });
+
+  test("a file over 1 MB is refused, naming the file", async () => {
+    await writeFile(join(dir, "roles", "developer.md"), "a".repeat(1_048_577));
+    expect(await problemsOf()).toContain("roles/developer.md: file is larger than 1 MB (1048577 bytes)");
+  });
 });

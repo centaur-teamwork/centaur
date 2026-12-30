@@ -324,3 +324,53 @@ describe("parseInterval (AC-2)", () => {
     }
   });
 });
+
+describe("runLoop prepare (config reload)", () => {
+  test("prepare false: no_config is logged, nothing is listed or passed, and the loop still sleeps and ends the cycle", async () => {
+    let listed = 0;
+    const h = harness({ cycles: 2, prepare: async () => false, listIssuesWithLabel: async () => { listed++; return [1]; }, listJobs: async () => { listed++; return []; } });
+    await h.run();
+    expect(listed).toBe(0);
+    expect(h.logs.filter((l) => l["event"] === "no_config")).toHaveLength(2);
+    expect(h.logs.filter((l) => l["event"] === "cycle_end")).toHaveLength(2);
+    expect(h.logs.some((l) => "error" in l)).toBe(false);
+    expect(h.sleeps).toEqual([60_000, 60_000]);
+  });
+
+  test("a throwing prepare is logged as an error and passes nothing", async () => {
+    const h = harness({ prepare: async () => { throw new Error("boom"); }, listIssuesWithLabel: async () => [1] });
+    await h.run();
+    expect(h.logs.find((l) => "error" in l)).toMatchObject({ error: "boom" });
+    expect(h.logs.some((l) => "report" in l)).toBe(false);
+  });
+
+  test("stepLabels as a function is read each cycle, after prepare", async () => {
+    let labels = ["centaur:x"];
+    let calls = 0;
+    const asked: string[] = [];
+    const h = harness({
+      cycles: 2,
+      stepLabels: () => labels,
+      prepare: async () => { labels = [calls++ === 0 ? "centaur:a" : "centaur:b"]; return true; },
+      listIssuesWithLabel: async (l) => { asked.push(l); return []; },
+    });
+    await h.run();
+    expect(asked).toEqual(["centaur:a", "centaur:b"]);
+  });
+
+  test("AC-11: a prepare that turns true after being false lets the next cycle pass issues", async () => {
+    let good = false;
+    const passed: number[] = [];
+    const h = harness({
+      cycles: 2,
+      prepare: async () => good,
+      listIssuesWithLabel: async (l) => (l === "centaur:build" ? [4] : []),
+      pass: async (n) => { passed.push(n); return {}; },
+      sleep: async () => { good = true; },
+    });
+    let n = 0;
+    h.deps.sleep = async () => { good = true; if (++n >= 2) h.abort.abort(); };
+    await h.run();
+    expect(passed).toEqual([4]);
+  });
+});

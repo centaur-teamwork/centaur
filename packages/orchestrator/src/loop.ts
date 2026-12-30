@@ -5,7 +5,9 @@ export const MAX_RATE_LIMIT_WAIT_MS = 15 * 60_000;
 
 export interface LoopDeps {
   /** Labels of the workflow's steps (built-in labels already left out). */
-  stepLabels: readonly string[];
+  stepLabels: readonly string[] | (() => readonly string[]);
+  /** Called at the start of each cycle. `false` (or a throw): there is no good config, so the cycle passes no issue. */
+  prepare?(): Promise<boolean>;
   intervalMs: number;
   listIssuesWithLabel(label: string): Promise<number[]>;
   /** Agent jobs: `app.kubernetes.io/managed-by=centaur`. */
@@ -17,6 +19,8 @@ export interface LoopDeps {
   signal: AbortSignal;
   log(record: Record<string, unknown>): void;
 }
+
+class NoConfig extends Error {}
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -62,8 +66,13 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     let waitMs = 0;
     let count = 0;
     try {
+      if (deps.prepare !== undefined && !(await deps.prepare())) {
+        log({ event: "no_config" });
+        throw new NoConfig();
+      }
+      const labels = typeof deps.stepLabels === "function" ? deps.stepLabels() : deps.stepLabels;
       const issues = new Set<number>();
-      for (const label of deps.stepLabels) for (const n of await deps.listIssuesWithLabel(label)) issues.add(n);
+      for (const label of labels) for (const n of await deps.listIssuesWithLabel(label)) issues.add(n);
       for (const job of await deps.listJobs()) {
         const n = issueOfJob(job);
         if (n === undefined) log({ error: `job ${jobNameOf(job)} has no valid centaur-issue label; skipped` });
@@ -85,7 +94,9 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
       }
       if (waitMs > 0) log({ event: "rate_limited", waitMs });
     } catch (e) {
-      log({ error: message(e) });
+      if (e instanceof NoConfig) {
+        // already logged
+      } else log({ error: message(e) });
       if (isRateLimited(e)) {
         waitMs = rateLimitWaitMs(e, deps.now());
         log({ event: "rate_limited", waitMs });

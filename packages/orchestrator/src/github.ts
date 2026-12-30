@@ -122,15 +122,9 @@ interface RawIssue {
   labels?: Array<string | { name?: string | null }>;
 }
 
-export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
-  const { token, repository } = options;
-  const doFetch = options.fetch ?? fetch;
-  if (!REPOSITORY.test(repository) || repository.split("/").some((p) => p === "." || p === "..")) {
-    throw new Error(`repository must be "owner/name", got ${JSON.stringify(repository)}`);
-  }
-  const repo = `/repos/${repository}`;
-
-  async function request(method: string, url: string, body?: unknown, allow404 = false): Promise<Response> {
+/** One request helper for both clients: same headers, timeout and error (no token, no body). */
+function makeRequest(token: string, doFetch: typeof fetch, timeoutMs: number | undefined) {
+  return async function request(method: string, url: string, body?: unknown, allow404 = false): Promise<Response> {
     const path = new URL(url).pathname;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -138,7 +132,7 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "centaur-orchestrator",
     };
-    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS) };
+    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(timeoutMs ?? REQUEST_TIMEOUT_MS) };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -156,6 +150,17 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
     }
     return response;
   }
+}
+
+export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
+  const { token, repository } = options;
+  const doFetch = options.fetch ?? fetch;
+  if (!REPOSITORY.test(repository) || repository.split("/").some((p) => p === "." || p === "..")) {
+    throw new Error(`repository must be "owner/name", got ${JSON.stringify(repository)}`);
+  }
+  const repo = `/repos/${repository}`;
+
+  const request = makeRequest(token, doFetch, options.timeoutMs);
 
   function nextUrl(link: string | null): string | undefined {
     for (const part of (link ?? "").split(",")) {
@@ -302,6 +307,90 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       if (runs.some((r) => r.status !== "completed") || (status.state === "pending" && statusCount > 0)) return "pending";
       if (runs.length > 0 || statusCount > 0) return "passed";
       return "none";
+    },
+  };
+}
+
+/** A file in the repository larger than the limit for configuration files. */
+export class RepoFileTooLargeError extends Error {
+  readonly path: string;
+  readonly size: number;
+  constructor(path: string, size: number) {
+    super(`${path}: file is larger than 1 MB (${size} bytes)`);
+    this.name = "RepoFileTooLargeError";
+    this.path = path;
+    this.size = size;
+  }
+}
+
+/** A configuration file may be at most 1 MiB. */
+export const MAX_CONFIG_FILE_BYTES = 1_048_576;
+
+export interface RepoEntry {
+  name: string;
+  size: number;
+  type: "file" | "dir" | "other";
+}
+
+/** Read-only access to a repository's files at one commit. The only branch it knows is the default branch's head. */
+export interface RepoReader {
+  /** The default branch and its head commit. */
+  getDefaultBranchHead(): Promise<{ branch: string; sha: string }>;
+  /** Entries of a directory at the commit; `undefined` when the path is missing or not a directory. */
+  listDirectory(path: string, sha: string): Promise<RepoEntry[] | undefined>;
+  /** Text of a file at the commit; `undefined` when missing or not a regular file. Throws RepoFileTooLargeError over 1 MiB. */
+  readFile(path: string, sha: string): Promise<string | undefined>;
+}
+
+export function createRepoReader(options: GitHubClientOptions): RepoReader {
+  const { token, repository } = options;
+  if (!REPOSITORY.test(repository) || repository.split("/").some((p) => p === "." || p === "..")) {
+    throw new Error(`repository must be "owner/name", got ${JSON.stringify(repository)}`);
+  }
+  const request = makeRequest(token, options.fetch ?? fetch, options.timeoutMs);
+  const repo = `${API}/repos/${repository}`;
+
+  const contentsUrl = (path: string, sha: string): string => {
+    if (typeof sha !== "string" || !SHA.test(sha)) throw new Error(`sha must be 40 lowercase hex characters, got ${JSON.stringify(sha)}`);
+    const parts = path.split("/");
+    if (parts.some((p) => p === "" || p === "." || p === "..")) throw new Error(`invalid path ${JSON.stringify(path)}`);
+    return `${repo}/contents/${parts.map(encodeURIComponent).join("/")}?ref=${sha}`;
+  };
+
+  return {
+    async getDefaultBranchHead() {
+      const info = (await (await request("GET", repo)).json()) as { default_branch?: unknown };
+      const branch = info.default_branch;
+      if (typeof branch !== "string" || branch === "") throw new Error("GitHub did not return a default branch");
+      const ref = `${repo}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
+      const raw = (await (await request("GET", ref)).json()) as { object?: { sha?: unknown } };
+      const sha = raw.object?.sha;
+      if (typeof sha !== "string" || !SHA.test(sha)) throw new Error("GitHub did not return a valid head commit");
+      return { branch, sha };
+    },
+    async listDirectory(path, sha) {
+      const response = await request("GET", contentsUrl(path, sha), undefined, true);
+      if (response.status === 404) return undefined;
+      const raw = (await response.json()) as unknown;
+      if (!Array.isArray(raw)) return undefined;
+      const out: RepoEntry[] = [];
+      for (const e of raw as Array<{ name?: unknown; size?: unknown; type?: unknown }>) {
+        if (typeof e?.name !== "string") continue;
+        out.push({ name: e.name, size: typeof e.size === "number" ? e.size : 0, type: e.type === "file" ? "file" : e.type === "dir" ? "dir" : "other" });
+      }
+      return out;
+    },
+    async readFile(path, sha) {
+      const response = await request("GET", contentsUrl(path, sha), undefined, true);
+      if (response.status === 404) return undefined;
+      const raw = (await response.json()) as { type?: unknown; size?: unknown; content?: unknown; encoding?: unknown };
+      if (Array.isArray(raw) || raw.type !== "file") return undefined;
+      const size = typeof raw.size === "number" ? raw.size : 0;
+      if (size > MAX_CONFIG_FILE_BYTES) throw new RepoFileTooLargeError(path, size);
+      if (raw.encoding !== "base64" || typeof raw.content !== "string") throw new Error(`GitHub returned no content for ${path}`);
+      const bytes = Buffer.from(raw.content, "base64");
+      if (bytes.length > MAX_CONFIG_FILE_BYTES) throw new RepoFileTooLargeError(path, bytes.length);
+      return bytes.toString("utf8");
     },
   };
 }

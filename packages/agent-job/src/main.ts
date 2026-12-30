@@ -79,15 +79,17 @@ async function main(): Promise<void> {
     spawnFailed = true;
     fail("cannot start pi");
   });
+  let receivedSignal: string | undefined;
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, () => {
+      receivedSignal = sig;
       const reason = failureReason({ exitCode: null, signal: sig, outcome: relay.lastOutcome(), secrets: [env.jobKey] });
       if (reason !== undefined) writeTerminationMessage(reason);
       child.kill(sig);
     });
   }
   child.on("exit", (code, signal) => {
-    const reason = failureReason({ exitCode: code, signal, spawnFailed, outcome: relay.lastOutcome(), secrets: [env.jobKey] });
+    const reason = failureReason({ exitCode: code, signal, spawnFailed, receivedSignal, outcome: relay.lastOutcome(), secrets: [env.jobKey] });
     if (reason !== undefined) writeTerminationMessage(reason);
     process.exit(code ?? (signal ? 128 : 1));
   });

@@ -15,6 +15,8 @@ export interface FailureInput {
   exitCode: number | null;
   signal: string | null;
   spawnFailed?: boolean;
+  /** A stop signal the runner itself received. Pi traps it and exits with a code, so the code alone hides the cause. */
+  receivedSignal?: string | undefined;
   outcome?: ProxyOutcome | undefined;
   secrets: string[];
 }
@@ -29,7 +31,8 @@ function pick(i: FailureInput): string | undefined {
   }
   if (o?.kind === "unreachable") return `AI proxy unreachable${o.code !== undefined ? ` (${o.code})` : ""}`;
   if (i.spawnFailed === true) return "cannot start pi";
-  if (i.signal === "SIGTERM" || i.signal === "SIGINT") return `stopped by ${i.signal}: the run time ran out or the job was stopped`;
+  const stop = i.signal ?? i.receivedSignal ?? null;
+  if (stop === "SIGTERM" || stop === "SIGINT") return `stopped by ${stop}: the run time ran out or the job was stopped`;
   if (i.signal !== null) return `pi was ended by signal ${i.signal}`;
   return `pi exited with code ${i.exitCode ?? "unknown"}`;
 }

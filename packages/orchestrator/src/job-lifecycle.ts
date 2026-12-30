@@ -60,12 +60,12 @@ function oneLine(s: string, cap = 300): string {
 }
 
 /** Shapes of secrets. A container message holding one is dropped, in case the job image failed to redact it. */
-const SECRET_SHAPES = [/gh[pousr]_/, /github_pat_/, /cj1\./, /sk-/, /Bearer/i, /[A-Za-z0-9_-]{32,}/];
+const SECRET_SHAPES = [/gh[pousr]_/, /github_pat_/, /cj1\./, /\bsk-/, /Bearer/i, /[A-Za-z0-9_-]{32,}/];
 
 /** The job's own one-line reason (its termination message), safe to show; "" when there is none or it looks unsafe. */
 function jobReason(message: string): string {
   if (SECRET_SHAPES.some((re) => re.test(message))) return "";
-  return oneLine(message.replace(/`/g, ""), 200);
+  return oneLine(message.replace(/`/g, ""), 199);
 }
 
 /** Why a failed Job ended, from the Job and its pods. Never reads logs. */

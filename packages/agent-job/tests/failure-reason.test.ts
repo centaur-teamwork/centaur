@@ -16,6 +16,7 @@ describe("failureReason", () => {
     [{ outcome: { kind: "unreachable" } }, "AI proxy unreachable"],
     [{ spawnFailed: true, exitCode: null }, "cannot start pi"],
     [{ exitCode: null, signal: "SIGTERM" }, "stopped by SIGTERM: the run time ran out or the job was stopped"],
+    [{ exitCode: 143, signal: null, receivedSignal: "SIGTERM" }, "stopped by SIGTERM: the run time ran out or the job was stopped"],
     [{ exitCode: null, signal: "SIGKILL" }, "pi was ended by signal SIGKILL"],
     [{}, "pi exited with code 1"],
     [{ exitCode: 3, outcome: { kind: "ok" } }, "pi exited with code 3"],

@@ -221,6 +221,14 @@ The loop can run as a Deployment in the `centaur` namespace instead of on a pers
 a Secret that only it mounts, and it is the only pod with a service account token. Only one may run per repository. See
 [deploy/README.md](../deploy/README.md).
 
+## Why a job ended
+
+When an agent job ends without success, the runner writes one redacted line of at most 200 characters to the
+container's termination message. It comes only from the AI proxy's JSON error field (seen through a loopback relay
+in the job) and Pi's exit code or signal, never from Pi's output. The orchestrator shows it in the pause note, after
+the exit code, in a code span. It drops the message if it holds a token-like string, and cuts it to 200 characters.
+Evicted pods and an exceeded deadline are reported as before, without it.
+
 ## Keeping this page true
 
 A change that alters anything here updates this page in the same pull request.

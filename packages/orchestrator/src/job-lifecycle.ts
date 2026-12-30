@@ -54,9 +54,18 @@ const list = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter(isObj) : []);
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** One short line: whitespace collapsed, no comment markers. */
-function oneLine(s: string): string {
+function oneLine(s: string, cap = 300): string {
   const flat = s.replace(/\s+/g, " ").replace(/<!--|-->/g, "").trim();
-  return flat.length > 300 ? `${flat.slice(0, 300)}…` : flat;
+  return flat.length > cap ? `${flat.slice(0, cap)}…` : flat;
+}
+
+/** Shapes of secrets. A container message holding one is dropped, in case the job image failed to redact it. */
+const SECRET_SHAPES = [/gh[pousr]_/, /github_pat_/, /cj1\./, /\bsk-/, /Bearer/i, /[A-Za-z0-9_-]{32,}/];
+
+/** The job's own one-line reason (its termination message), safe to show; "" when there is none or it looks unsafe. */
+function jobReason(message: string): string {
+  if (SECRET_SHAPES.some((re) => re.test(message))) return "";
+  return oneLine(message.replace(/`/g, ""), 199);
 }
 
 /** Why a failed Job ended, from the Job and its pods. Never reads logs. */
@@ -77,7 +86,8 @@ function failureReason(condition: Obj, pods: Obj[]): string {
       if (t === undefined) continue;
       const code = typeof t["exitCode"] === "number" ? t["exitCode"] : undefined;
       const reason = oneLine(text(t["reason"]));
-      return `the container \`${oneLine(text(cs["name"])) || "agent"}\` exited with code ${code ?? "unknown"}${reason !== "" ? ` (${reason})` : ""}`;
+      const note = jobReason(text(t["message"]));
+      return `the container \`${oneLine(text(cs["name"])) || "agent"}\` exited with code ${code ?? "unknown"}${reason !== "" ? ` (${reason})` : ""}${note !== "" ? `: \`${note}\`` : ""}`;
     }
   }
   const why = oneLine([text(condition["reason"]), text(condition["message"])].filter((x) => x !== "").join(": "));

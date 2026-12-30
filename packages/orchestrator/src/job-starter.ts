@@ -98,7 +98,17 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
         return new Error(`Starting job ${name} failed at "${stage}": ${message}`);
       };
       try {
-        if ((await opts.kube.getJob(name)) !== undefined) return "exists";
+        const existing = await opts.kube.getJob(name);
+        if (existing !== undefined) {
+          // An earlier start may have stopped before the owner references were set; setting them again is harmless.
+          if (opts.dryRun === undefined) {
+            for (const [kind, objName] of [["ConfigMap", `${name}-prompt`], ["Secret", `${name}-job-key`], ["Secret", `${name}-git-token`]] as const) {
+              stage = `set the Job as owner of ${kind} ${objName}`;
+              await opts.kube.setOwner(kind, objName, existing);
+            }
+          }
+          return "exists";
+        }
 
         const limits = agentLimits(input.role, opts.defaults);
         stage = "build the prompt";

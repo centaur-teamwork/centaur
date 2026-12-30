@@ -17,16 +17,16 @@ const NOW = new Date("2026-03-01T10:00:00Z");
 
 const input: EnsureJobInput = { key, repository: "o/r", issue: 37, workflow, step: "build", role, round: 1, handoffId: 4400123456 };
 
-function fakeKube(existing = false, failOn?: string) {
+function fakeKube(existing = false, failOn?: string, failOwnerOnce = false) {
   const calls: string[] = [];
   const created: Record<string, KubeObject> = {};
   const kube: KubeClient = {
     namespace: "centaur",
-    async getJob(name) { calls.push(`getJob ${name}`); return existing ? { apiVersion: "batch/v1", kind: "Job", metadata: { name } } : undefined; },
+    async getJob(name) { calls.push(`getJob ${name}`); return existing ? { apiVersion: "batch/v1", kind: "Job", metadata: { name, uid: "uid-1" } } : undefined; },
     async createConfigMap(o) { calls.push("createConfigMap"); if (failOn === "createConfigMap") throw new Error("boom"); created["cm"] = o; return o; },
     async createSecret(o) { calls.push(`createSecret ${o.metadata["name"]}`); if (failOn === "createSecret") throw new Error("boom"); created[String(o.metadata["name"])] = o; return o; },
     async createJob(o) { calls.push("createJob"); created["job"] = o; if (failOn === "createJob") throw new Error(`boom ${JSON.stringify(o)}`); return { ...o, metadata: { ...o.metadata, uid: "uid-1" } }; },
-    async setOwner(kind, name, job) { calls.push(`setOwner ${kind} ${name} ${(job.metadata as { uid?: string }).uid}`); },
+    async setOwner(kind, name, job) { if (failOwnerOnce) { failOwnerOnce = false; calls.push("setOwner failed"); throw new Error("owner boom"); } calls.push(`setOwner ${kind} ${name} ${(job.metadata as { uid?: string }).uid}`); },
     async listJobs() { return []; },
     async listPods() { return []; },
     async replaceSecretData() {},
@@ -78,8 +78,35 @@ describe("job starter", () => {
   test("a job that exists is not started again: no token, no creates", async () => {
     const m = make({ existing: true });
     expect(await m.starter.ensureJob(input)).toBe("exists");
-    expect(m.calls).toHaveLength(1);
+    const name = m.calls[0]!.replace("getJob ", "");
+    expect(m.calls).toEqual([
+      `getJob ${name}`,
+      `setOwner ConfigMap ${name}-prompt uid-1`,
+      `setOwner Secret ${name}-job-key uid-1`,
+      `setOwner Secret ${name}-git-token uid-1`,
+    ]);
     expect(m.requests).toHaveLength(0);
+  });
+
+  test("a setOwner failure is repaired by the next call, which sets all three owners", async () => {
+    const k = fakeKube(false, undefined, true);
+    const g = fakeFetch();
+    const mk = (kube: KubeClient) => createJobStarter({
+      kube, template, image: "img:1", namespace: "centaur", appId: "123", privateKeyPem: PEM, jobKeySecret: JOB_SECRET,
+      preamble, defaults: {}, fetch: g.f, now: () => NOW,
+    });
+    await expect(mk(k.kube).ensureJob(input)).rejects.toThrow(/set the Job as owner/);
+    const name = k.calls[0]!.replace("getJob ", "");
+    // The Job now exists, as in the cluster.
+    const kube2: KubeClient = { ...k.kube, async getJob(n) { k.calls.push(`getJob ${n}`); return { apiVersion: "batch/v1", kind: "Job", metadata: { name: n, uid: "uid-1" } }; } };
+    k.calls.length = 0;
+    expect(await mk(kube2).ensureJob(input)).toBe("exists");
+    expect(k.calls).toEqual([
+      `getJob ${name}`,
+      `setOwner ConfigMap ${name}-prompt uid-1`,
+      `setOwner Secret ${name}-job-key uid-1`,
+      `setOwner Secret ${name}-git-token uid-1`,
+    ]);
   });
 
   test("the prompt carries the job code and the limits; the job has the model, thinking and deadline", async () => {

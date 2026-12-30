@@ -23,6 +23,7 @@ function fakeKube(existing = false, failOn?: string, failOwnerOnce = false) {
   const kube: KubeClient = {
     namespace: "centaur",
     async getJob(name) { calls.push(`getJob ${name}`); return existing ? { apiVersion: "batch/v1", kind: "Job", metadata: { name, uid: "uid-1" } } : undefined; },
+    async getSecret() { return undefined; },
     async createConfigMap(o) { calls.push("createConfigMap"); if (failOn === "createConfigMap") throw new Error("boom"); created["cm"] = o; return o; },
     async createSecret(o) { calls.push(`createSecret ${o.metadata["name"]}`); if (failOn === "createSecret") throw new Error("boom"); created[String(o.metadata["name"])] = o; return o; },
     async createJob(o) { calls.push("createJob"); created["job"] = o; if (failOn === "createJob") throw new Error(`boom ${JSON.stringify(o)}`); return { ...o, metadata: { ...o.metadata, uid: "uid-1" } }; },

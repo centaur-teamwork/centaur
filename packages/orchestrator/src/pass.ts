@@ -7,7 +7,7 @@ import { writeHandoff } from "./handoff.js";
 import type { HandoffState } from "./handoff.js";
 import { readResultComment } from "./result-comment.js";
 import type { ExpectedResult } from "./result-comment.js";
-import type { EnsureJobInput } from "./job-starter.js";
+import type { JobStarter } from "./job-starter.js";
 import type { Role } from "./role.js";
 import { show } from "./show.js";
 import { nextState } from "./transition.js";
@@ -35,7 +35,7 @@ export interface PassContext {
   /** From `checks` in centaur.yaml: how long to wait for checks, and how many failures in a row to send back. */
   checks: { maxWait: string; maxRounds: number };
   /** Starts the agent job for the latest handoff when it is for an agent step. Leave it out to start nothing. */
-  jobs?: { ensureJob(input: EnsureJobInput): Promise<"started" | "exists"> };
+  jobs?: Pick<JobStarter, "ensureJob" | "jobStatus" | "stopJobs">;
   /** The clock; defaults to the real one. For tests. */
   now?: () => Date;
 }
@@ -43,6 +43,7 @@ export interface PassContext {
 export type Outcome =
   | { outcome: "nothing"; reason: "closed" | "paused" | "no_handoff" | "no_result" }
   | { outcome: "paused" }
+  | { outcome: "job_ended"; commentId: number }
   | { outcome: "built_in"; result: string; commentId: number }
   | { outcome: "handoff"; commentId: number }
   | { outcome: "closed"; reason: "completed" | "not_planned" }
@@ -72,6 +73,10 @@ const brokenLine = "<!-- centaur-broken-chain -->";
 /** How long after a result "no checks" is read as "not registered yet" rather than "no CI". */
 const CHECKS_GRACE_MS = 5 * 60 * 1000;
 const checksStopLine = (id: number) => `<!-- centaur-checks-stop: ${id} -->`;
+const jobEndedLine = (id: number) => `<!-- centaur-job-ended: ${id} -->`;
+/** How long after a job completes without a result the result may still show up in GitHub's lists. */
+const RESULT_GRACE_MS = 2 * 60 * 1000;
+const hasLine = (c: IssueComment, line: string) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === line);
 const replyLine = (id: number) => `<!-- centaur-reply: ${id} -->`;
 
 /** The issue's pull request head, and the step to note as `last_push` (the current one if an agent moved the head). */
@@ -115,9 +120,26 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     });
   };
 
+  /** Stops every job of the issue: it is paused or closed. */
+  const stopAll = async (): Promise<void> => {
+    if (context.jobs !== undefined) await context.jobs.stopJobs(issue);
+  };
+
+  /** The work moved on to handoff `handoffId`: stops the earlier jobs, then starts the new job if an agent plays the step. */
+  const moveOn = async (handoffId: number, state: HandoffState): Promise<void> => {
+    if (context.jobs !== undefined) await context.jobs.stopJobs(issue, { issue, step: state.step, round: state.round, handoffId });
+    await ensureJob(handoffId, state);
+  };
+
   const info = await client.getIssue(issue);
-  if (info.state === "closed") return done({ outcome: "nothing", reason: "closed" });
-  if (info.labels.includes(PAUSED_LABEL)) return done({ outcome: "nothing", reason: "paused" });
+  if (info.state === "closed") {
+    await stopAll();
+    return done({ outcome: "nothing", reason: "closed" });
+  }
+  if (info.labels.includes(PAUSED_LABEL)) {
+    await stopAll();
+    return done({ outcome: "nothing", reason: "paused" });
+  }
 
   const orchestrator = context.orchestratorLogin.toLowerCase();
   const agent = context.agentLogin.toLowerCase();
@@ -147,6 +169,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
         `🧭 Centaur · paused\n\nThe handoff record is out of order: the handoff comments ${ids} don't fit the chain. The issue is paused; a person must check it.\n\n${brokenLine}`,
       );
     }
+    await stopAll();
     return done({ outcome: "paused" });
   }
   if (assessment.kind === "no_handoff") return done({ outcome: "nothing", reason: "no_handoff" });
@@ -169,13 +192,56 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
       replied.push(comment.id);
     }
   }
-  if (pause) return done({ outcome: "paused" });
+  if (pause) {
+    await stopAll();
+    return done({ outcome: "paused" });
+  }
 
   const accepted = assessment.accepted;
   const hasNeedInput = info.labels.includes(NEED_INPUT_LABEL);
   if (accepted === undefined) {
     if (hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
-    await ensureJob(assessment.handoff.commentId, assessment.handoff.state);
+    const latest = assessment.handoff;
+    const step = context.workflow.steps[latest.state.step]!;
+    const role = Object.hasOwn(context.roles, step.role) ? context.roles[step.role]! : undefined;
+    if (context.jobs !== undefined && role?.kind === "ai") {
+      const at = comments.findIndex((c) => c.id === latest.commentId);
+      const endedLine = jobEndedLine(latest.commentId);
+      if (comments.slice(at + 1).some((c) => hasLine(c, endedLine))) {
+        // The job ended, a person removed the pause: the same step starts again with fresh limits.
+        const state: HandoffState = { ...latest.state, previous: latest.commentId };
+        const checks = state.result === "checks_failed" && state.head !== undefined ? await client.findPullRequest(`centaur/issue-${issue}`) : undefined;
+        const people = Object.hasOwn(context.people, step.role) ? context.people[step.role]! : [];
+        const text = writeHandoff({
+          state,
+          workflow: context.workflow,
+          role,
+          people,
+          restarted: true,
+          ...(checks !== undefined ? { checks: { pr: checks.number, head: state.head! } } : {}),
+        });
+        const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
+        await moveOn(posted.id, state);
+        return done({ outcome: "handoff", commentId: posted.id });
+      }
+      const status = await context.jobs.jobStatus({ issue, step: latest.state.step, round: latest.state.round, handoffId: latest.commentId });
+      let reason: string | undefined;
+      if (status.state === "failed") reason = status.reason;
+      else if (status.state === "complete" && status.finishedAt !== undefined && (context.now ?? (() => new Date()))().getTime() - status.finishedAt.getTime() >= RESULT_GRACE_MS) {
+        reason = "the job finished without posting a result";
+      }
+      if (reason !== undefined) {
+        await client.addLabel(issue, PAUSED_LABEL);
+        await client.postComment(
+          issue,
+          `🧭 Centaur · paused\n\nThe job for step \`${latest.state.step}\` ended without a result: ${reason}. The issue is paused; a person decides what happens next. Removing \`${PAUSED_LABEL}\` starts the step again with fresh limits.\n\n${endedLine}`,
+        );
+        await stopAll();
+        return done({ outcome: "job_ended", commentId: latest.commentId });
+      }
+    }
+    // Also retries a stop that failed when the work moved on.
+    await moveOn(latest.commentId, latest.state);
     return done({ outcome: "nothing", reason: "no_result" });
   }
   if (accepted.name !== "need_input" && hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
@@ -210,7 +276,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     const text = writeHandoff({ state: next, workflow: context.workflow, role: context.roles[roleName]!, people });
     const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
     if (hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
-    await ensureJob(posted.id, next);
+    await moveOn(posted.id, next);
     return done({ outcome: "need_input_answered", commentId: posted.id });
   }
   if (BUILT_IN_RESULTS.includes(accepted.name)) {
@@ -220,6 +286,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   /** Pauses the issue and posts \`text\` once for this accepted result. */
   const stop = async (text: string): Promise<void> => {
     await client.addLabel(issue, PAUSED_LABEL);
+    await stopAll();
     const line = checksStopLine(accepted.commentId);
     if (comments.some((c) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === line))) return;
     await client.postComment(issue, `🧭 Centaur · paused\n\n${text}\n\n${line}`);
@@ -234,6 +301,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
 
   if (transition.kind === "limit_reached") {
     await client.addLabel(issue, PAUSED_LABEL);
+    await stopAll();
     await client.postComment(
       issue,
       `🧭 Centaur · paused\n\nResult \`/${accepted.name}\` would repeat the loop more often than \`max_rounds\` allows. The issue is paused; a person decides what happens next.`,
@@ -286,7 +354,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
       const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
       const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, checks: failedChecks });
       const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
-      await ensureJob(posted.id, state);
+      await moveOn(posted.id, state);
       return done({ outcome: "checks_failed", commentId: posted.id });
     }
   }
@@ -294,6 +362,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   if (transition.kind === "closed") {
     const reason = transition.outcome === "closed_completed" ? "completed" : "not_planned";
     await client.closeIssue(issue, reason);
+    await stopAll();
     return done({ outcome: "closed", reason });
   }
 
@@ -305,6 +374,6 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
   const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people });
   const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));
-  await ensureJob(posted.id, state);
+  await moveOn(posted.id, state);
   return done({ outcome: "handoff", commentId: posted.id });
 }

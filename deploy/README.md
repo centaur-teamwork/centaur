@@ -10,7 +10,7 @@ Plain manifests, applied with the Kustomize built into kubectl. No Helm, no othe
 | `ai-proxy/` | ServiceAccount, ConfigMap (non-secret settings), one-replica Deployment, Service (port 8080) |
 | `egress-proxy/` | ServiceAccount, ConfigMap `centaur-egress-allowlist` (empty), one-replica Deployment, Service (port 3128) |
 | `orchestrator/rbac.yaml` | ServiceAccount `centaur-orchestrator`, a Role and a RoleBinding in `centaur`: jobs (create, get, list, delete), configmaps and secrets (create, get, patch, delete; no list), pods (get, list). No ClusterRole. The orchestrator's own Deployment is not here yet. |
-| `agent-job/job.yaml` | A **template** for the orchestrator. It is not applied by `kubectl apply -k`. The placeholders are listed at the top of the file. |
+| `agent-job/job.yaml` | A **template** for the orchestrator. It is not applied by `kubectl apply -k`. The placeholders are listed at the top of the file. It has no `ttlSecondsAfterFinished`: Centaur deletes its jobs itself, always after posting the result or the note that ended them, so a finished job is never started again by a cleanup. |
 
 Network policies: everything is denied by default, both ways. Agent jobs (label `app.kubernetes.io/name: centaur-agent-job`)
 may reach only DNS, the AI proxy (8080) and the egress proxy (3128). Each proxy accepts traffic only from agent jobs on its

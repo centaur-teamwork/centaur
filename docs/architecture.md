@@ -123,6 +123,14 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   `kubectl proxy`). The prompt uses Centaur's `prompts/preamble.md`, or `preamble.file` (relative to the parent of
   `--config`) when `preamble.custom` is true. With `--dry-run` it prints `start job <name>` and makes no token and no
   Kubernetes object. The token, the job key and the two secret files are never printed.
+- **Job life cycle.** A job starts after the handoff for an agent step. It stops, and its GitHub token is revoked, when
+  the work moves on (the pass posts the next handoff), or the issue is paused or closed. Stopping revokes the token
+  from the job's `-git-token` Secret first, then deletes the Job, and its ConfigMap and Secrets go with it; a revoke
+  error is logged without the token and doesn't block the delete. A job that ends without a result (it failed, or
+  completed and no result showed up within 2 minutes) pauses the issue with a note naming the step and the reason
+  (`<!-- centaur-job-ended: <handoff comment id> -->`), and the job stops. Centaur never retries on its own. When a
+  person removes `centaur:paused`, the pass posts a new handoff for the same step and round, and its new job has fresh
+  limits. Jobs have no `ttlSecondsAfterFinished`. With `--dry-run` the pass prints `stop job <name>` and stops nothing.
 - Exit status 1 means an error (one line, never with the token or key); 2 means an unknown command or option.
 
 ## Keeping this page true

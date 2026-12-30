@@ -137,7 +137,7 @@ describe("jobResources", () => {
     expect(pod.volumes.map((v: any) => v.name)).toEqual(orig.volumes.map((v: any) => v.name));
     expect(pod.volumes.filter((v: any) => v.emptyDir)).toEqual(orig.volumes.filter((v: any) => v.emptyDir));
     expect(get(r.job, "spec", "backoffLimit")).toBe(0);
-    expect(get(r.job, "spec", "ttlSecondsAfterFinished")).toBe(3600);
+    expect(get(r.job, "spec", "ttlSecondsAfterFinished")).toBeUndefined();
   });
 
   test("the template is not changed", () => {

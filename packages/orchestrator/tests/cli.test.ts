@@ -189,7 +189,7 @@ describe("cli: starting jobs", () => {
       createKube: (o) => { seen.kubeOptions = o; return {} as KubeClient; },
       createJobStarter: (o) => {
         seen.options = o;
-        return { ensureJob: async (i) => { ensured.push(i); return "started" as const; } };
+        return { ensureJob: async (i) => { ensured.push(i); return "started" as const; }, jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [] };
       },
     };
     return { seen, ensured, extra };
@@ -250,7 +250,7 @@ describe("cli: starting jobs", () => {
 
   test("an error holding the App key or the job-key secret is printed without them", async () => {
     const h = harness();
-    h.extra.createJobStarter = () => ({ ensureJob: async () => { throw new Error(`failed ${APP_KEY.trim()} and ${JOB_SECRET}`); } });
+    h.extra.createJobStarter = () => ({ jobStatus: async () => ({ state: "missing" as const }), stopJobs: async () => [], ensureJob: async () => { throw new Error(`failed ${APP_KEY.trim()} and ${JOB_SECRET}`); } });
     const r = await go(fake(handoffComments()), jobEnv, h);
     expect(r.code).toBe(1);
     const text = r.err.join("\n");

@@ -6,7 +6,8 @@
 #     - name: centaur-ai-proxy
 #       newName: registry.example.com/centaur-ai-proxy
 #       newTag: "1.2.3"
-# (the same works for centaur-egress-proxy). The agent job image is set by the orchestrator.
+# (the same works for centaur-egress-proxy and centaur-orchestrator). The agent job image is CENTAUR_AGENT_IMAGE in
+# orchestrator/configmap.yaml; `images:` does not change it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: centaur
@@ -22,3 +23,6 @@ resources:
   - egress-proxy/deployment.yaml
   - egress-proxy/service.yaml
   - orchestrator/rbac.yaml
+  - orchestrator/configmap.yaml
+  - orchestrator/deployment.yaml
+  - orchestrator/network-policy.yaml

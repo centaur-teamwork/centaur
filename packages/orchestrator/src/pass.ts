@@ -240,7 +240,8 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
         return done({ outcome: "job_ended", commentId: latest.commentId });
       }
     }
-    await ensureJob(latest.commentId, latest.state);
+    // Also retries a stop that failed when the work moved on.
+    await moveOn(latest.commentId, latest.state);
     return done({ outcome: "nothing", reason: "no_result" });
   }
   if (accepted.name !== "need_input" && hasNeedInput) await client.removeLabel(issue, NEED_INPUT_LABEL);
@@ -361,6 +362,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   if (transition.kind === "closed") {
     const reason = transition.outcome === "closed_completed" ? "completed" : "not_planned";
     await client.closeIssue(issue, reason);
+    await stopAll();
     return done({ outcome: "closed", reason });
   }
 

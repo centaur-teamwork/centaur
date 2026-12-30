@@ -343,6 +343,18 @@ describe("runPass", () => {
       expect(await runPass(c, { ...at("2026-01-01T01:00:00Z"), workflow: wf }, issue)).toMatchObject({ outcome: "closed" });
     });
 
+    test("the pass that closes the issue stops its jobs", async () => {
+      const wf = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8").replace(/next: agent_review/, "next: closed_completed"));
+      const stops: unknown[] = [];
+      const jobs = { ensureJob: async () => "exists" as const, jobStatus: async () => ({ state: "running" as const }), stopJobs: async (_i: number, except?: unknown) => { stops.push(except); return [] as string[]; } };
+      const c = fake(buildDone());
+      c.pr = pr();
+      c.checks = "passed";
+      expect(await runPass(c, { ...at("2026-01-01T01:00:00Z"), workflow: wf, jobs }, issue)).toMatchObject({ outcome: "closed" });
+      expect(c.closed).toBeDefined();
+      expect(stops).toEqual([undefined]);
+    });
+
     test("closed or merged PR, no PR, person step: checks aren't read", async () => {
       for (const state of ["closed", "merged"] as const) {
         const c = fake(buildDone());
@@ -613,11 +625,11 @@ describe("runPass ending and stopping jobs", () => {
     expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
     expect(c.labels).toEqual([]);
     expect(c.comments).toHaveLength(1);
-    expect(j.stops).toEqual([]);
+    expect(j.stops).toEqual([{ issue, step: "build", round: 2, handoffId: 10 }]);
     expect(await runPass(c, withJobs(j, "2026-01-01T00:11:00Z"), issue)).toMatchObject({ outcome: "job_ended" });
     expect(c.labels).toEqual(["centaur:paused"]);
     expect(c.comments[1]!.body).toContain("finished without posting a result");
-    expect(j.stops).toEqual([undefined]);
+    expect(j.stops).toEqual([{ issue, step: "build", round: 2, handoffId: 10 }, undefined]);
   });
 
   test("a running or missing job is not ended", async () => {
@@ -717,6 +729,13 @@ describe("runPass ending and stopping jobs", () => {
     // the new job's own result counts
     c.comments.push(agent(13, "Developer", "build", "/pr_ready", code(1000)));
     expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "handoff" });
+  });
+
+  test("a waiting pass stops every job but the latest handoff's, so a failed stop is retried", async () => {
+    const j = jobs();
+    expect(await runPass(fake([start]), withJobs(j), issue)).toMatchObject({ reason: "no_result" });
+    expect(j.stops).toEqual([{ issue, step: "build", round: 2, handoffId: 10 }]);
+    expect(j.ensured).toEqual([10]);
   });
 
   test("a failing stop makes the pass fail so the next pass tries again", async () => {

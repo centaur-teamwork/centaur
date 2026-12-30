@@ -8,6 +8,7 @@ import type { HandoffState } from "./handoff.js";
 import { readResultComment } from "./result-comment.js";
 import type { ExpectedResult } from "./result-comment.js";
 import { NEED_INPUT_LABEL, PAUSED_LABEL, checkStart, isParked, stepLabel } from "./entry.js";
+import type { JobRef } from "./job-lifecycle.js";
 import type { JobStarter } from "./job-starter.js";
 import type { Role } from "./role.js";
 import { show } from "./show.js";
@@ -133,15 +134,21 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     });
   };
 
-  /** Stops every job of the issue: it is paused or closed. */
-  const stopAll = async (): Promise<void> => {
-    if (context.jobs !== undefined) stopped.push(...(await context.jobs.stopJobs(issue)));
+  /** Stops jobs (all of the issue's, or all but `except`). A stop that succeeds supersedes an earlier failed one, so `stopError` is cleared. */
+  const stopJobs = async (except?: JobRef): Promise<void> => {
+    if (context.jobs === undefined) return;
+    stopped.push(...(await context.jobs.stopJobs(issue, except)));
+    stopError = undefined;
   };
+
+  /** Stops every job of the issue: it is paused or closed. */
+  const stopAll = (): Promise<void> => stopJobs();
 
   /**
    * An accepted result exists, so the job of the latest handoff has nothing left to do: stops it now, whatever the result
    * leads to (a person is asked, checks are awaited, the work moves on). A failure is reported, not thrown, so the result's
-   * own handling still runs; the next pass stops again, since the result is still the latest one.
+   * own handling still runs; the next pass stops again, since the result is still the latest one. The error is dropped if a later
+   * stop in this pass succeeds.
    */
   const stopFinished = async (): Promise<void> => {
     try {
@@ -152,7 +159,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   };
   /** The work moved on to handoff `handoffId`: stops the earlier jobs, then starts the new job if an agent plays the step. */
   const moveOn = async (handoffId: number, state: HandoffState): Promise<void> => {
-    if (context.jobs !== undefined) stopped.push(...(await context.jobs.stopJobs(issue, { issue, step: state.step, round: state.round, handoffId })));
+    await stopJobs({ issue, step: state.step, round: state.round, handoffId });
     await ensureJob(handoffId, state);
   };
 

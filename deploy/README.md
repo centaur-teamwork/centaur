@@ -97,7 +97,7 @@ not rewrite it). Then set the API server's address and port in `orchestrator/net
 Kustomize JSON patch on the policy `orchestrator`:
 
 ```sh
-kubectl get endpoints kubernetes -o jsonpath='{.subsets[0].addresses[0].ip}:{.subsets[0].ports[0].port}'
+kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[0].endpoints[0].addresses[0]}:{.items[0].ports[0].port}'
 ```
 
 The default (`172.18.0.2/32`, TCP 6443) is a typical kind control-plane address. A wrong value shows as request

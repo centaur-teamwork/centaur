@@ -42,6 +42,33 @@ export interface GitHubIssueEvent {
   createdAt: string;
 }
 
+/** A failed GitHub request. The message is `GitHub <method> <path> failed with status N`; no token and no body. */
+export class GitHubError extends Error {
+  readonly status: number;
+  readonly rateLimit: { remaining?: number; retryAfterSeconds?: number; resetAt?: Date } | undefined;
+  constructor(message: string, status: number, rateLimit?: { remaining?: number; retryAfterSeconds?: number; resetAt?: Date }) {
+    super(message);
+    this.name = "GitHubError";
+    this.status = status;
+    this.rateLimit = rateLimit;
+  }
+}
+
+/** A primary or secondary rate limit: status 403 or 429 with `x-ratelimit-remaining: 0` or `retry-after`. */
+export function isRateLimited(e: unknown): e is GitHubError {
+  if (!(e instanceof GitHubError) || (e.status !== 403 && e.status !== 429)) return false;
+  return e.rateLimit?.remaining === 0 || e.rateLimit?.retryAfterSeconds !== undefined;
+}
+
+/** Every request gets this long. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+function wholeNumber(text: string | null): number | undefined {
+  if (text === null || !/^\s*[0-9]+\s*$/.test(text)) return undefined;
+  const n = Number(text);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
 export interface GitHubClient {
   getIssue(issue: number): Promise<GitHubIssue>;
   /** All comments of the issue, oldest first. */
@@ -60,6 +87,8 @@ export interface GitHubClient {
   findPullRequest(branch: string): Promise<PullRequestInfo | undefined>;
   /** Combines all check runs and commit statuses on the commit (not only required ones). */
   getChecks(sha: string): Promise<ChecksResult>;
+  /** Numbers of the open issues with the label, ascending. Pull requests are left out. */
+  listOpenIssuesWithLabel(label: string): Promise<number[]>;
 }
 
 export interface GitHubClientOptions {
@@ -68,6 +97,8 @@ export interface GitHubClientOptions {
   /** `owner/name` */
   repository: string;
   fetch?: typeof fetch;
+  /** Milliseconds before a request is given up; default 30 s. */
+  timeoutMs?: number;
 }
 
 interface RawComment {
@@ -107,13 +138,22 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "centaur-orchestrator",
     };
-    const init: RequestInit = { method, headers };
+    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS) };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }
     const response = await doFetch(url, init);
-    if (!response.ok && !(allow404 && response.status === 404)) throw new Error(`GitHub ${method} ${path} failed with status ${response.status}`);
+    if (!response.ok && !(allow404 && response.status === 404)) {
+      const remaining = wholeNumber(response.headers.get("x-ratelimit-remaining"));
+      const retryAfterSeconds = wholeNumber(response.headers.get("retry-after"));
+      const reset = wholeNumber(response.headers.get("x-ratelimit-reset"));
+      throw new GitHubError(`GitHub ${method} ${path} failed with status ${response.status}`, response.status, {
+        ...(remaining !== undefined ? { remaining } : {}),
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+        ...(reset !== undefined ? { resetAt: new Date(reset * 1000) } : {}),
+      });
+    }
     return response;
   }
 
@@ -227,6 +267,18 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       const commit = (await (await request("GET", `${API}${repo}/commits/${pr.head.sha}`)).json()) as { author?: { login?: string } | null };
       const state = pr.merged_at ? "merged" : pr.state === "open" ? "open" : "closed";
       return { number: pr.number, state, head: pr.head.sha, headAuthor: commit.author?.login ?? "" };
+    },
+    async listOpenIssuesWithLabel(label) {
+      if (typeof label !== "string" || label === "" || label.length > 100) throw new Error("label must be 1 to 100 characters");
+      const out: number[] = [];
+      let url: string | undefined = `${API}${repo}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`;
+      while (url !== undefined) {
+        const response = await request("GET", url);
+        const page = (await response.json()) as Array<{ number: number; pull_request?: unknown }>;
+        for (const i of page) if (i.pull_request === undefined && Number.isSafeInteger(i.number) && i.number > 0) out.push(i.number);
+        url = nextUrl(response.headers.get("link"));
+      }
+      return [...new Set(out)].sort((a, b) => a - b);
     },
     async getChecks(sha) {
       assertSha(sha);

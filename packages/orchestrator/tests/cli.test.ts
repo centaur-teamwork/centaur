@@ -48,6 +48,7 @@ function fake(comments: GitHubComment[]) {
     async closeIssue(_i: number, r: string) { f.writes++; f.closed = r; },
     async findPullRequest(): Promise<PullRequestInfo | undefined> { return undefined; },
     async getChecks(): Promise<ChecksResult> { return "none"; },
+    async listOpenIssuesWithLabel(): Promise<number[]> { return []; },
   };
   return f satisfies GitHubClient & object;
 }
@@ -75,6 +76,11 @@ function run(argv: string[], client: GitHubClient, env: Record<string, string | 
     createClient: () => client,
     createKube: () => { throw new Error("no kube in this test"); },
     createJobStarter: () => { throw new Error("no job starter in this test"); },
+    mintToken: async () => { throw new Error("no mint in this test"); },
+    now: () => new Date("2026-01-01T00:00:00Z"),
+    sleep: async () => {},
+    onSignal: () => () => {},
+    exit: (code) => { throw new Error(`exit ${code}`); },
     ...extra,
   };
   const e = { CENTAUR_GITHUB_TOKEN: TOKEN, CENTAUR_KEY_FILE: "/k", CENTAUR_ORCHESTRATOR_LOGIN: ORCH, CENTAUR_AGENT_LOGIN: BOT, ...env };
@@ -259,5 +265,167 @@ describe("cli: starting jobs", () => {
     const text = r.err.join("\n");
     expect(text).not.toContain("SECRETAPPKEYBYTES");
     expect(text).not.toContain(JOB_SECRET);
+  });
+});
+
+describe("cli run", () => {
+  const RUN_ENV = { CENTAUR_ORCHESTRATOR_APP_ID: "77", CENTAUR_ORCHESTRATOR_KEY_FILE: "/orch.pem", CENTAUR_GITHUB_TOKEN: undefined };
+  const runArgs = (...more: string[]) => ["run", "--repo", repo, "--config", dir, ...more];
+  const orchKey = "-----BEGIN PRIVATE KEY-----\nSECRETPEMBODY\n-----END PRIVATE KEY-----\n";
+
+  /** Runs `main(["run", ...])`; the loop stops after `cycles` sleeps, or the test sends signals through `signals`. */
+  async function runCmd(opts: { argv?: string[]; env?: Record<string, string | undefined>; client?: GitHubClient & object; cycles?: number; jobs?: unknown[]; extra?: Partial<CliIo> } = {}) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const sleeps: number[] = [];
+    const minted: unknown[] = [];
+    const exits: number[] = [];
+    let handler: (() => void) | undefined;
+    let listening = 0;
+    let n = 0;
+    const kubeOptions: unknown[] = [];
+    const selectors: string[] = [];
+    const client = opts.client ?? fake(handoffComments());
+    const io: CliIo = {
+      stdout: (l) => out.push(l),
+      stderr: (l) => err.push(l),
+      readFile: async (p) => (p === "/orch.pem" ? Buffer.from(orchKey) : key),
+      createClient: () => client,
+      createKube: (o) => {
+        kubeOptions.push(o);
+        return { listJobs: async (sel: string) => { selectors.push(sel); return opts.jobs ?? []; } } as unknown as KubeClient;
+      },
+      createJobStarter: () => { throw new Error("no job starter in this test"); },
+      mintToken: async (o) => { minted.push(o); return { token: "ghs_" + "a".repeat(30), expiresAt: new Date("2026-01-01T01:00:00Z") }; },
+      now: () => new Date("2026-01-01T00:00:00Z"),
+      sleep: async (ms) => { sleeps.push(ms); if (++n >= (opts.cycles ?? 1)) handler?.(); },
+      onSignal: (h) => { handler = h; listening++; return () => { listening--; }; },
+      exit: (code) => { exits.push(code); throw new Error("exit " + code); },
+      ...opts.extra,
+    };
+    const env = { CENTAUR_KEY_FILE: "/k", CENTAUR_ORCHESTRATOR_LOGIN: ORCH, CENTAUR_AGENT_LOGIN: BOT, ...RUN_ENV, ...opts.env };
+    const code = await main(opts.argv ?? runArgs(), env, io);
+    return { code, out, err, sleeps, minted, exits, kubeOptions, selectors, client, signal: () => handler?.(), listening: () => listening };
+  }
+  const lines = (r: { out: string[] }) => r.out.map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  test("AC-1: runs cycles with the default interval of 1m until a signal, then exits 0", async () => {
+    const c = fake(handoffComments());
+    (c as GitHubClient).listOpenIssuesWithLabel = async (l) => (l === "centaur:build" ? [issue] : []);
+    const r = await runCmd({ client: c, cycles: 2 });
+    expect(r.code).toBe(0);
+    expect(r.sleeps).toEqual([60_000, 60_000]);
+    const recs = lines(r);
+    expect(recs.filter((l) => l["event"] === "cycle_start")).toHaveLength(2);
+    expect(recs.find((l) => l["issue"] === issue)).toMatchObject({ report: { outcome: "handoff" } });
+    expect(recs.at(-1)).toMatchObject({ event: "stopping" });
+    expect(r.listening()).toBe(0);
+  });
+
+  test("AC-3/AC-4: only step labels are queried; jobs with a centaur-issue label add issues; the job selector is managed-by=centaur", async () => {
+    const asked: string[] = [];
+    const c = fake(handoffComments());
+    (c as GitHubClient).listOpenIssuesWithLabel = async (l) => { asked.push(l); return []; };
+    const r = await runCmd({ client: c, jobs: [{ metadata: { name: "j", labels: { "centaur-issue": String(issue) } } }] });
+    expect(asked).toEqual(Object.keys(cfg.workflow.steps).map((s) => "centaur:" + s).filter((l) => !["centaur:paused", "centaur:need-input", "centaur:misses"].includes(l)));
+    expect(asked).not.toContain("centaur:paused");
+    expect(r.selectors).toEqual(["app.kubernetes.io/managed-by=centaur"]);
+    expect(lines(r).find((l) => l["issue"] === issue)).toBeDefined();
+  });
+
+  test("AC-2: --interval is used; bad or low values, missing options and --dry-run give status 2 and run no cycle", async () => {
+    expect((await runCmd({ argv: runArgs("--interval", "15s") })).sleeps).toEqual([15_000]);
+    for (const argv of [
+      runArgs("--interval", "14s"), runArgs("--interval", "0m"), runArgs("--interval", "1x"),
+      ["run", "--config", dir], ["run", "--repo", repo], ["run", "--repo", "bad", "--config", dir],
+      [...runArgs(), "--dry-run"], [...runArgs(), "7"],
+    ]) {
+      const r = await runCmd({ argv });
+      expect(r.code, argv.join(" ")).toBe(2);
+      expect(r.out).toEqual([]);
+      expect(r.minted).toEqual([]);
+      expect(r.sleeps).toEqual([]);
+      expect(r.err.join("\n")).toContain("Usage:");
+    }
+    const p = await run([...args(), "--interval", "1m"], fake([]));
+    expect(p.code).toBe(2);
+  });
+
+  test("AC-7: a missing variable gives status 2; the token is made with no permissions; pass still uses CENTAUR_GITHUB_TOKEN", async () => {
+    for (const name of ["CENTAUR_ORCHESTRATOR_APP_ID", "CENTAUR_ORCHESTRATOR_KEY_FILE", "CENTAUR_KEY_FILE", "CENTAUR_ORCHESTRATOR_LOGIN", "CENTAUR_AGENT_LOGIN"]) {
+      const r = await runCmd({ env: { [name]: undefined } });
+      expect(r.code, name).toBe(2);
+      expect(r.err.join("\n")).toContain(name);
+      expect(r.sleeps).toEqual([]);
+    }
+    const r = await runCmd();
+    expect(r.minted).toEqual([{ appId: "77", privateKeyPem: orchKey, repository: repo }]);
+    expect(Object.keys(r.minted[0] as object)).not.toContain("permissions");
+    expect((await run(args(), fake(handoffComments()))).code).toBe(0);
+  });
+
+  test("AC-7: a failed token creation is a cycle error: logged, the next cycle retries", async () => {
+    let tries = 0;
+    const r = await runCmd({
+      cycles: 2,
+      extra: { mintToken: async () => { tries++; throw new Error("mint down"); } },
+    });
+    expect(r.code).toBe(0);
+    expect(tries).toBe(2); // one failed mint ends each cycle at its first listing
+    expect(lines(r).filter((l) => l["error"] === "mint down")).toHaveLength(2);
+    expect(r.sleeps).toEqual([60_000, 60_000]);
+  });
+
+  test("AC-8: the job starter is made only when CENTAUR_AGENT_IMAGE is set; its variables are required", async () => {
+    const r = await runCmd({ env: { CENTAUR_AGENT_IMAGE: "img" } });
+    expect(r.code).toBe(2);
+    expect(r.err.join("\n")).toContain("CENTAUR_JOB_TEMPLATE");
+    expect((await runCmd()).code).toBe(0);
+  });
+
+  test("AC-9: every stdout line is JSON; tokens, keys and the pem never appear, even in error messages", async () => {
+    const token = "ghs_" + "a".repeat(30);
+    const c = fake(handoffComments());
+    (c as GitHubClient).listOpenIssuesWithLabel = async (l) => (l === "centaur:build" ? [issue] : []);
+    c.getIssue = async () => { throw new Error("boom " + token + " " + orchKey.trim() + " ghp_" + "b".repeat(25) + "\nsecond line"); };
+    const r = await runCmd({ client: c });
+    for (const l of r.out) expect(() => JSON.parse(l)).not.toThrow();
+    const all = r.out.join("\n");
+    expect(all).toContain("boom");
+    expect(all).not.toContain(token);
+    expect(all).not.toContain("SECRETPEMBODY");
+    expect(all).not.toMatch(/gh[a-z]_[A-Za-z0-9]{20,}/);
+    expect(lines(r).find((l) => l["issue"] === issue)).toMatchObject({ error: expect.stringContaining("***") });
+    expect(lines(r).find((l) => l["event"] === "cycle_end")).toMatchObject({ issues: 1 });
+  });
+
+  test("AC-11: the first signal ends the loop with status 0; a second signal calls exit(1)", async () => {
+    const r = await runCmd({ cycles: 99, extra: {} });
+    expect(r.code).toBe(0);
+    // second signal: drive the handler twice from inside a pass
+    const c = fake(handoffComments());
+    (c as GitHubClient).listOpenIssuesWithLabel = async (l) => (l === "centaur:build" ? [issue] : []);
+    let fire: (() => void) | undefined;
+    c.getIssue = async () => { fire?.(); fire?.(); return { state: "open" as const, labels: ["centaur:build"] }; };
+    const exits: number[] = [];
+    const r2 = await runCmd({
+      client: c, cycles: 99,
+      extra: { onSignal: (h) => { fire = h; return () => {}; }, exit: (code) => { exits.push(code); throw new Error("exit"); } },
+    });
+    expect(exits).toEqual([1]); // the real exit never returns; the fake throws and the loop logs it as a pass error
+    expect(r2.exits).toBeDefined();
+  });
+
+  test("AC-12: the usage text lists run, --interval and the new variables", async () => {
+    const r = await run([], fake([]));
+    expect(r.code).toBe(2);
+    const text = r.err.join("\n");
+    for (const w of ["centaur-orchestrator run", "--interval", "CENTAUR_ORCHESTRATOR_APP_ID", "CENTAUR_ORCHESTRATOR_KEY_FILE"]) expect(text).toContain(w);
+  });
+
+  test("an unreadable or short key is status 1 and runs no cycle", async () => {
+    const r = await runCmd({ extra: { readFile: async () => new Uint8Array(3) } });
+    expect(r.code).toBe(1);
+    expect(r.sleeps).toEqual([]);
   });
 });

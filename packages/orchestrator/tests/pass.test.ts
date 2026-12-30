@@ -51,6 +51,7 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
     checks: "none" as ChecksResult,
     checkReads: 0,
     async getChecks() { f.checkReads++; return f.checks; },
+    async listOpenIssuesWithLabel(): Promise<number[]> { return []; },
   };
   return f satisfies GitHubClient & object;
 }

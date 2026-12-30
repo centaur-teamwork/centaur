@@ -97,6 +97,7 @@ TypeScript on Node.js, in one repository. Installed with a Helm chart.
 |---|---|
 | `packages/orchestrator`, `packages/agent-job`, `packages/ai-proxy`, `packages/egress-proxy` | One package per component: code in `src/`, unit tests in `tests/` |
 | `prompts/` | The instructions Centaur gives agents itself: the preamble and the retrospective. Until the orchestrator is built, [the notes there](../prompts/README.md) say how it must run them. |
+| `.centaur/` | This repository's own workflow, roles and settings, which Centaur uses to build itself |
 | `templates/` | The default workflow, roles and settings a team starts from |
 | `docs/` | This page, [the two GitHub Apps](github-apps.md), the [format of the `.centaur/` files](centaur-files.md) and [how to write roles](writing-roles.md) |
 

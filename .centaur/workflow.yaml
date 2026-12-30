@@ -1,0 +1,106 @@
+# Centaur workflow
+#
+# Steps are played by a role (an agent or a person). A step ends when its role posts `/<result>` with details
+# in a comment; Centaur then moves the issue to that result's `next` step. Who plays each person role is set
+# in centaur.yaml.
+#
+# Built-in results: every workflow has them. Don't define them here; their names can't be used for steps or
+# results.
+#   need_input      An agent can't finish without something only someone else can provide: an answer, a
+#                   decision, or a change it can't make itself (e.g. a host missing from the allowlist).
+#                   The issue gets `centaur:need-input`. Anyone on the team can answer; a reply from a person
+#                   with write access restarts the same step. Find these issues with
+#                   `is:open label:centaur:need-input`.
+#   limit_reached   A step ran out of time, spend or questions, or a loop went over its `max_rounds`.
+#                   The issue gets `centaur:paused`. A person gives guidance if needed, then removes the
+#                   label: the step starts again with fresh limits, or the next step or round runs.
+#                   Removing the label is the person's approval to go on.
+#   merge_conflict  The pull request no longer merges cleanly with the default branch. Back to the agent step
+#                   that last pushed to the pull request, to merge the default branch in and resolve the
+#                   conflict.
+#   checks_failed   The repository's required checks failed on the pull request. Back to the agent step that
+#                   last pushed to the pull request; after `checks.max_rounds` in centaur.yaml, limit_reached.
+#
+# Built-in steps that complete the workflow: set a result's `next` to closed_completed or closed_not_planned,
+# and Centaur closes the issue. No other step can use these names.
+#
+# Built-in rules:
+#   - While the issue has an open pull request, the step after an agent's starts only once the required checks have
+#     passed. If they take longer than `checks.max_wait` in centaur.yaml, the issue pauses.
+#   - During a person's step, merging the pull request is the step's result that leads to closed_completed, and a
+#     review requesting changes is its result that leads back.
+#   - Centaur follows only the branch `centaur/issue-<number>` and its pull request, whoever opened it.
+#     People may push there; a person's push doesn't change which step merge_conflict or checks_failed
+#     go back to.
+#   - A pull request closed without merging pauses the issue for a person to decide.
+#   - Closing the issue stops any running step; the retrospective runs as for every closed issue.
+
+version: 1
+start: triage            # entered when a person adds the label `centaur:triage`
+
+steps:
+
+  triage:
+    role: product-analyst
+    results:
+      analysis_ready:
+        next: requirements_review
+        description: The requirements are drafted, or the comment explains why the issue isn't workable.
+
+  requirements_review:
+    role: product-owner
+    results:
+      requirements_approved:
+        next: design
+        description: The requirements are approved as they stand.
+      revise_analysis:
+        next: triage
+        description: Something is missing or wrong; say what.
+      not_planned:
+        next: closed_not_planned
+        description: Not worth doing; say why.
+
+  design:
+    role: architect
+    results:
+      design_ready:
+        next: design_approval
+        description: A design is posted with options and a recommendation, or the comment explains why none is needed.
+
+  design_approval:
+    role: tech-lead
+    results:
+      design_approved:
+        next: build
+        description: The design is approved, possibly with changes stated in the comment.
+      design_rejected:
+        next: design
+        description: The design needs another pass; say what to change.
+
+  build:
+    role: developer
+    results:
+      pr_ready:
+        next: agent_review
+        description: The pull request is open or updated and ready for review.
+
+  agent_review:
+    role: reviewer
+    results:
+      review_passed:
+        next: maintainer_review
+        description: No findings that need changes.
+      changes_requested:
+        next: build
+        max_rounds: 3
+        description: Findings are posted on the pull request.
+
+  maintainer_review:
+    role: maintainer
+    results:
+      pr_merged:
+        next: closed_completed
+        description: The pull request is approved and merged. The merge itself is the result.
+      changes_requested:
+        next: build
+        description: Changes are requested in a pull request review.

@@ -27,6 +27,7 @@ const docs: Doc[] = yamlFiles(deployDir).flatMap((file) =>
 
 const kustomization = docs.find((d) => d.obj["kind"] === "Kustomization")!;
 const manifests = docs.filter((d) => d !== kustomization);
+const DOCKERFILE = readFileSync(path.resolve(deployDir, "..", "packages", "orchestrator", "Dockerfile"), "utf8");
 const JOB_FILE = path.join("agent-job", "job.yaml");
 
 /** Pod spec of a workload, or undefined. */
@@ -39,6 +40,123 @@ const pods = manifests.flatMap((d) => {
   const spec = podSpec(d.obj);
   return spec ? [{ name: `${d.file} (${d.obj["kind"]} ${d.obj["metadata"]?.["name"]})`, spec }] : [];
 });
+
+// ---- Rules as pure functions of the manifest list, so the failure cases can be tested by changing a copy. ----
+const ORCH = "centaur-orchestrator";
+const MOUNT = "/etc/centaur/secrets";
+const SECRET_KEYS = ["orchestrator-app.pem", "agent-app.pem", "orchestrator.key", "job-key-secret"];
+const CONFIG_KEYS = [
+  "CENTAUR_REPOSITORY", "CENTAUR_INTERVAL", "CENTAUR_ORCHESTRATOR_APP_ID", "CENTAUR_AGENT_APP_ID",
+  "CENTAUR_ORCHESTRATOR_LOGIN", "CENTAUR_AGENT_LOGIN", "CENTAUR_AGENT_IMAGE", "CENTAUR_NAMESPACE", "CENTAUR_JOB_TEMPLATE",
+];
+const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"];
+
+const orchestratorDeployment = (ms: Doc[]) =>
+  ms.find((d) => d.obj["kind"] === "Deployment" && d.obj["metadata"]?.["name"] === ORCH)?.obj;
+
+/** Problems with who may mount a service account token. */
+function podTokenProblems(ms: Doc[]): string[] {
+  const problems: string[] = [];
+  let tokenPods = 0;
+  for (const d of ms) {
+    const spec = podSpec(d.obj);
+    if (!spec) continue;
+    const who = `${d.obj["kind"]} ${d.obj["metadata"]?.["name"]}`;
+    const isOrch = d.obj["kind"] === "Deployment" && d.obj["metadata"]?.["name"] === ORCH;
+    const auto = spec["automountServiceAccountToken"];
+    if (isOrch) {
+      if (auto !== true) problems.push(`${who}: automountServiceAccountToken must be true`);
+      if (spec["serviceAccountName"] !== ORCH) problems.push(`${who}: serviceAccountName must be ${ORCH}`);
+      tokenPods++;
+      continue;
+    }
+    if (auto !== false) problems.push(`${who}: must set automountServiceAccountToken: false`);
+    if (spec["serviceAccountName"] === ORCH) problems.push(`${who}: must not use service account ${ORCH}`);
+    const projected = ((spec["volumes"] ?? []) as Obj[]).some((v) =>
+      ((v["projected"]?.["sources"] ?? []) as Obj[]).some((s) => s["serviceAccountToken"]),
+    );
+    if (projected) problems.push(`${who}: must not project a service account token`);
+  }
+  if (tokenPods !== 1) problems.push(`exactly one pod may mount a token, found ${tokenPods}`);
+  return problems;
+}
+
+/** Problems with the orchestrator's Deployment, ConfigMap, Secret and network policy. */
+function orchestratorProblems(ms: Doc[], dockerfile: string): string[] {
+  const problems: string[] = [];
+  const dep = orchestratorDeployment(ms);
+  if (!dep) return ["no Deployment centaur-orchestrator"];
+  const spec = dep["spec"]["template"]["spec"] as Obj;
+  const c = (spec["containers"] as Obj[])[0]!;
+  if (dep["spec"]["replicas"] !== 1) problems.push("replicas must be 1");
+  if (dep["spec"]["strategy"]?.["type"] !== "Recreate") problems.push("strategy must be Recreate");
+  if (c["command"] !== undefined) problems.push("must not override the image's entry point");
+  const env = (c["env"] ?? []) as Obj[];
+  for (const a of c["args"] as string[]) {
+    for (const m of a.matchAll(/\$\(([A-Z_]+)\)/g)) {
+      if (!env.some((e) => e["name"] === m[1])) problems.push(`args use $(${m[1]}) but env has no such entry`);
+    }
+  }
+  if (JSON.stringify(c["args"]) !== JSON.stringify(["run", "--repo", "$(CENTAUR_REPOSITORY)", "--interval", "$(CENTAUR_INTERVAL)"])) {
+    problems.push("args must be run --repo $(CENTAUR_REPOSITORY) --interval $(CENTAUR_INTERVAL)");
+  }
+  // ConfigMap
+  const cm = ms.find((d) => d.obj["kind"] === "ConfigMap" && d.obj["metadata"]?.["name"] === ORCH)?.obj;
+  if (!cm) problems.push("no ConfigMap centaur-orchestrator");
+  else {
+    const keys = Object.keys(cm["data"] ?? {}).sort();
+    if (keys.join() !== [...CONFIG_KEYS].sort().join()) problems.push(`ConfigMap keys are ${keys.join(",")}`);
+    for (const [k, v] of Object.entries(cm["data"] ?? {})) {
+      if (/BEGIN|ghs_|ghp_|github_pat_|sk-ant/.test(String(v))) problems.push(`ConfigMap ${k} looks like a secret`);
+    }
+    const dest = /^COPY deploy\/agent-job\/job\.yaml (\S+)/m.exec(dockerfile)?.[1];
+    if (!dest || cm["data"]?.["CENTAUR_JOB_TEMPLATE"] !== `/app/${dest}`) problems.push("CENTAUR_JOB_TEMPLATE must be where the Dockerfile copies the template");
+  }
+  if (!((c["envFrom"] ?? []) as Obj[]).some((e) => e["configMapRef"]?.["name"] === ORCH)) problems.push("envFrom must use the ConfigMap");
+  for (const name of ["CENTAUR_REPOSITORY", "CENTAUR_INTERVAL"]) {
+    const e = env.find((x) => x["name"] === name);
+    if (e?.["valueFrom"]?.["configMapKeyRef"]?.["key"] !== name) problems.push(`${name} must come from the ConfigMap`);
+  }
+  // Secret
+  const vol = ((spec["volumes"] ?? []) as Obj[]).find((v) => v["secret"]?.["secretName"] === ORCH);
+  if (!vol) problems.push("no volume from Secret centaur-orchestrator");
+  else {
+    const items = ((vol["secret"]["items"] ?? []) as Obj[]).map((i) => i["key"]).sort();
+    if (items.join() !== [...SECRET_KEYS].sort().join()) problems.push(`Secret items are ${items.join(",")}`);
+    const mount = ((c["volumeMounts"] ?? []) as Obj[]).find((m) => m["name"] === vol["name"]);
+    if (mount?.["mountPath"] !== MOUNT || mount?.["readOnly"] !== true) problems.push(`Secret must be mounted read-only at ${MOUNT}`);
+    for (const n of ["CENTAUR_ORCHESTRATOR_KEY_FILE", "CENTAUR_AGENT_KEY_FILE", "CENTAUR_KEY_FILE", "CENTAUR_JOB_KEY_SECRET_FILE"]) {
+      const v = String(env.find((e) => e["name"] === n)?.["value"] ?? "");
+      if (!v.startsWith(`${MOUNT}/`) || !SECRET_KEYS.includes(v.slice(MOUNT.length + 1))) problems.push(`${n} must name a mounted Secret file`);
+    }
+  }
+  if (ms.some((d) => d.obj["kind"] === "Secret" && d.obj["metadata"]?.["name"] === ORCH)) problems.push("a Secret named centaur-orchestrator must not be in the manifests");
+  if (ms.filter((d) => d.obj["kind"] === "Secret").some((d) => d.obj["data"] || d.obj["stringData"])) problems.push("a Secret with data is in the manifests");
+  // Network policy
+  const selecting = ms.filter(
+    (d) => d.obj["kind"] === "NetworkPolicy" && d.obj["spec"]["podSelector"]?.["matchLabels"]?.["app.kubernetes.io/name"] === ORCH,
+  );
+  if (selecting.length !== 1) problems.push(`exactly one policy must select the orchestrator, found ${selecting.length}`);
+  for (const d of selecting) {
+    const p = d.obj["spec"];
+    if (p["ingress"] !== undefined) problems.push("the orchestrator's policy must have no ingress");
+    if (!(p["policyTypes"] ?? []).includes("Ingress")) problems.push("policyTypes must include Ingress");
+    const egress = (p["egress"] ?? []) as Obj[];
+    const kinds = egress.map((r) => {
+      const to = (r["to"] ?? []) as Obj[];
+      const ports = ((r["ports"] ?? []) as Obj[]).map((x) => `${x["protocol"]}/${x["port"]}`).sort().join(",");
+      if (to.length !== 1) return "bad";
+      const t = to[0]!;
+      if (t["podSelector"]?.["matchLabels"]?.["k8s-app"] === "kube-dns" && !t["ipBlock"]) return `dns:${ports}`;
+      const ip = t["ipBlock"];
+      if (ip?.["cidr"] === "0.0.0.0/0" && [...(ip["except"] ?? [])].sort().join() === [...PRIVATE].sort().join()) return `https:${ports}`;
+      if (ip && /\/32$/.test(ip["cidr"]) && !ip["except"] && ports.split(",").length === 1 && ports.startsWith("TCP/")) return "api";
+      return "bad";
+    });
+    if (kinds.sort().join("|") !== ["api", "dns:TCP/53,UDP/53", "https:TCP/443"].sort().join("|")) problems.push(`unexpected egress rules: ${kinds.join(", ")}`);
+  }
+  return problems;
+}
 
 function bytes(q: string | number): number {
   const m = /^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti)?$/.exec(String(q));
@@ -71,8 +189,7 @@ describe("deploy manifests", () => {
   });
 
   describe.each(pods)("pod $name", ({ spec }) => {
-    it("has no service account token and no service links", () => {
-      expect(spec["automountServiceAccountToken"]).toBe(false);
+    it("has no service links", () => {
       expect(spec["enableServiceLinks"]).toBe(false);
     });
 
@@ -240,6 +357,115 @@ describe("deploy manifests", () => {
           ...["get", "list"].map((v) => `core pods ${v}`),
         ].sort(),
       );
+    });
+  });
+
+  describe("orchestrator deployment", () => {
+    const clone = () => structuredClone(manifests) as Doc[];
+    const dep = (ms: Doc[]) => orchestratorDeployment(ms)!;
+    const policy = (ms: Doc[]) => ms.find((d) => d.obj["kind"] === "NetworkPolicy" && d.obj["metadata"]["name"] === "orchestrator")!.obj;
+    const named = (ms: Doc[], n: string) => ms.find((d) => d.obj["metadata"]?.["name"] === n && podSpec(d.obj))!.obj;
+    const text = (ms: Doc[]) => orchestratorProblems(ms, DOCKERFILE).join("\n");
+
+    it("passes every rule as committed", () => {
+      expect(orchestratorProblems(manifests, DOCKERFILE)).toEqual([]);
+      expect(podTokenProblems(manifests)).toEqual([]);
+    });
+
+    it("lists every manifest file in the kustomization, except the job template", () => {
+      const listed = (kustomization.obj["resources"] as string[]).map((r) => path.normalize(r)).sort();
+      const files = manifests.map((d) => path.normalize(d.file)).filter((f) => f !== JOB_FILE);
+      expect([...new Set(files)].sort()).toEqual(listed);
+    });
+
+    it("builds the image like the other images, without keys", () => {
+      const other = readFileSync(path.resolve(deployDir, "..", "packages", "ai-proxy", "Dockerfile"), "utf8");
+      const from = (t: string) => /^FROM .*$/m.exec(t)![0];
+      expect(from(DOCKERFILE)).toBe(from(other));
+      expect(DOCKERFILE).toMatch(/^USER 1000$/m);
+      expect(DOCKERFILE).toMatch(/^ENTRYPOINT \["node", "\/app\/packages\/orchestrator\/dist\/cli\.js"\]$/m);
+      expect(DOCKERFILE).toMatch(/^COPY prompts\/ prompts\/$/m);
+      expect(DOCKERFILE).toMatch(/^COPY deploy\/agent-job\/job\.yaml deploy\/agent-job\/job\.yaml$/m);
+      expect(DOCKERFILE).not.toMatch(/^ENV /m);
+      expect(DOCKERFILE).not.toMatch(/^COPY .*(\.pem|\.key|secret)/im);
+    });
+
+    it.each(["centaur-agent-job", "centaur-ai-proxy", "centaur-egress-proxy"])("fails when %s may mount a token", (name) => {
+      const ms = clone();
+      const obj = ms.find((d) => podSpec(d.obj) && JSON.stringify(d.obj["metadata"]).includes(name))!.obj;
+      podSpec(obj)!["automountServiceAccountToken"] = true;
+      expect(podTokenProblems(ms).join("\n")).toContain("must set automountServiceAccountToken: false");
+    });
+
+    it("fails when a pod leaves the token default (true)", () => {
+      const ms = clone();
+      delete podSpec(named(ms, "centaur-ai-proxy"))!["automountServiceAccountToken"];
+      expect(podTokenProblems(ms).join("\n")).toContain("must set automountServiceAccountToken: false");
+    });
+
+    it("fails when a pod projects a service account token", () => {
+      const ms = clone();
+      podSpec(named(ms, "centaur-egress-proxy"))!["volumes"] = [{ name: "t", projected: { sources: [{ serviceAccountToken: { path: "t" } }] } }];
+      expect(podTokenProblems(ms).join("\n")).toContain("must not project a service account token");
+    });
+
+    it("fails when the orchestrator uses another service account", () => {
+      const ms = clone();
+      podSpec(dep(ms))!["serviceAccountName"] = "default";
+      expect(podTokenProblems(ms).join("\n")).toContain("serviceAccountName must be centaur-orchestrator");
+    });
+
+    it("fails when the orchestrator has no token", () => {
+      const ms = clone();
+      podSpec(dep(ms))!["automountServiceAccountToken"] = false;
+      expect(podTokenProblems(ms).join("\n")).toContain("automountServiceAccountToken must be true");
+    });
+
+    it("fails when a second pod uses the orchestrator's service account", () => {
+      const ms = clone();
+      podSpec(named(ms, "centaur-ai-proxy"))!["serviceAccountName"] = ORCH;
+      expect(podTokenProblems(ms).join("\n")).toContain("must not use service account centaur-orchestrator");
+    });
+
+    it("fails when the orchestrator's policy gains an ingress rule", () => {
+      const ms = clone();
+      policy(ms)["spec"]["ingress"] = [{ from: [{ podSelector: {} }] }];
+      expect(text(ms)).toContain("no ingress");
+    });
+
+    it("fails when another policy also selects the orchestrator", () => {
+      const ms = clone();
+      ms.push({ file: "x.yaml", obj: structuredClone(policy(ms)) });
+      expect(text(ms)).toContain("exactly one policy");
+    });
+
+    it("fails when the API server rule is wider than one address", () => {
+      const ms = clone();
+      const rule = (policy(ms)["spec"]["egress"] as Obj[]).find((r) => r["to"][0]["ipBlock"]?.["cidr"].endsWith("/32"))!;
+      rule["to"][0]["ipBlock"]["cidr"] = "10.0.0.0/8";
+      expect(text(ms)).toContain("unexpected egress rules");
+    });
+
+    it("fails when a Secret named centaur-orchestrator is in the manifests", () => {
+      const ms = clone();
+      ms.push({ file: "orchestrator/secret.yaml", obj: { apiVersion: "v1", kind: "Secret", metadata: { name: ORCH } } });
+      expect(text(ms)).toContain("must not be in the manifests");
+    });
+
+    it("fails when the Secret mount is writable or lacks a key", () => {
+      const ms = clone();
+      const spec = podSpec(dep(ms))!;
+      spec["containers"][0]["volumeMounts"][0]["readOnly"] = false;
+      spec["volumes"][0]["secret"]["items"].pop();
+      expect(text(ms)).toContain("read-only");
+      expect(text(ms)).toContain("Secret items are");
+    });
+
+    it("fails when args use a variable that env does not define", () => {
+      const ms = clone();
+      const c = podSpec(dep(ms))!["containers"][0];
+      c["env"] = c["env"].filter((e: Obj) => e["name"] !== "CENTAUR_INTERVAL");
+      expect(text(ms)).toContain("$(CENTAUR_INTERVAL)");
     });
   });
 

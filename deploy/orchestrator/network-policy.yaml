@@ -1,0 +1,37 @@
+# The orchestrator accepts no connections. It reaches DNS, GitHub (443 outside private ranges) and the Kubernetes API.
+# Policies add up with default-deny-all (see namespace/network-policies.yaml).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestrator
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: centaur-orchestrator
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+      ports:
+        - { protocol: TCP, port: 443 }
+    # The Kubernetes API server. The service IP is private, so it needs its own rule, on the API server's real address.
+    # CHANGE ME: both the address and the port, for your cluster. Find them with:
+    #   kubectl get endpoints kubernetes -o jsonpath='{.subsets[0].addresses[0].ip}:{.subsets[0].ports[0].port}'
+    # (The default is a typical kind control-plane address.)
+    - to:
+        - ipBlock:
+            cidr: 172.18.0.2/32
+      ports:
+        - { protocol: TCP, port: 6443 }

@@ -1,0 +1,85 @@
+# One replica only, and never two loops for one repository: two orchestrators would start duplicate jobs.
+# Stop any local `centaur-orchestrator run` before applying this.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: centaur-orchestrator
+  labels:
+    app.kubernetes.io/name: centaur-orchestrator
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: centaur-orchestrator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: centaur-orchestrator
+    spec:
+      serviceAccountName: centaur-orchestrator
+      # The only pod in this namespace that mounts a service account token: it talks to the Kubernetes API.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: orchestrator
+          # Override with a Kustomize `images:` entry (see deploy/kustomization.yaml).
+          image: centaur-orchestrator:dev
+          imagePullPolicy: IfNotPresent
+          # The image's entry point is the CLI. $(NAME) is expanded by Kubernetes from the env entries below.
+          args: ["run", "--repo", "$(CENTAUR_REPOSITORY)", "--interval", "$(CENTAUR_INTERVAL)"]
+          envFrom:
+            - configMapRef:
+                name: centaur-orchestrator
+          env:
+            # Listed explicitly so that they can be used in args.
+            - name: CENTAUR_REPOSITORY
+              valueFrom:
+                configMapKeyRef: { name: centaur-orchestrator, key: CENTAUR_REPOSITORY }
+            - name: CENTAUR_INTERVAL
+              valueFrom:
+                configMapKeyRef: { name: centaur-orchestrator, key: CENTAUR_INTERVAL }
+            - name: CENTAUR_ORCHESTRATOR_KEY_FILE
+              value: /etc/centaur/secrets/orchestrator-app.pem
+            - name: CENTAUR_AGENT_KEY_FILE
+              value: /etc/centaur/secrets/agent-app.pem
+            - name: CENTAUR_KEY_FILE
+              value: /etc/centaur/secrets/orchestrator.key
+            # Must hold the same value as JOB_KEY_SECRET in the Secret `centaur-ai-proxy`, or the AI proxy
+            # rejects every job's key.
+            - name: CENTAUR_JOB_KEY_SECRET_FILE
+              value: /etc/centaur/secrets/job-key-secret
+          volumeMounts:
+            - name: secrets
+              mountPath: /etc/centaur/secrets
+              readOnly: true
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: secrets
+          secret:
+            # Not part of these manifests: create it as described in deploy/README.md.
+            # A missing key keeps the pod in ContainerCreating.
+            secretName: centaur-orchestrator
+            defaultMode: 0440
+            items:
+              - { key: orchestrator-app.pem, path: orchestrator-app.pem }
+              - { key: agent-app.pem, path: agent-app.pem }
+              - { key: orchestrator.key, path: orchestrator.key }
+              - { key: job-key-secret, path: job-key-secret }

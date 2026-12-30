@@ -1,0 +1,23 @@
+# Non-secret settings. The App keys and the job-key secret come from the Secret `centaur-orchestrator`,
+# which is not part of these manifests (see deploy/README.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: centaur-orchestrator
+  labels:
+    app.kubernetes.io/name: centaur-orchestrator
+data:
+  # CHANGE ME: the repository the orchestrator runs for, as owner/name. One orchestrator per repository.
+  CENTAUR_REPOSITORY: "your-org/your-repo"
+  # How often a cycle starts: a whole number then s, m, h or d (at least 15s).
+  CENTAUR_INTERVAL: "1m"
+  # CHANGE ME: the IDs and bot logins of the two GitHub Apps (see docs/github-apps.md).
+  CENTAUR_ORCHESTRATOR_APP_ID: "0"
+  CENTAUR_AGENT_APP_ID: "0"
+  CENTAUR_ORCHESTRATOR_LOGIN: "your-orchestrator-app[bot]"
+  CENTAUR_AGENT_LOGIN: "your-agent-app[bot]"
+  # CHANGE ME if you use another image name. A Kustomize `images:` entry does NOT rewrite this value.
+  CENTAUR_AGENT_IMAGE: "centaur-agent-job:dev"
+  CENTAUR_NAMESPACE: "centaur"
+  # The template is baked into the orchestrator image.
+  CENTAUR_JOB_TEMPLATE: "/app/deploy/agent-job/job.yaml"

@@ -200,6 +200,13 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
 - **Stopping.** On the first SIGTERM or SIGINT the pass in progress finishes, `stopping` is logged and `run` exits
   with status 0; during a wait it exits at once. A second signal exits at once with status 1.
 
+## Run in the cluster
+
+The loop can run as a Deployment in the `centaur` namespace instead of on a person's machine. The image is built from
+`packages/orchestrator/Dockerfile`; the manifests are in `deploy/orchestrator/`. It holds the App keys and signing keys in
+a Secret that only it mounts, and it is the only pod with a service account token. Only one may run per repository. See
+[deploy/README.md](../deploy/README.md).
+
 ## Keeping this page true
 
 A change that alters anything here updates this page in the same pull request.

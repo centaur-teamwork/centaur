@@ -55,6 +55,7 @@ function dryRun(client: GitHubClient, print: (line: string) => void): GitHubClie
   return {
     getIssue: (issue) => client.getIssue(issue),
     listComments: (issue) => client.listComments(issue),
+    listIssueEvents: (issue) => client.listIssueEvents(issue),
     async postComment(issue) {
       print(`post comment on #${issue}`);
       return { id: 0, url: "" };

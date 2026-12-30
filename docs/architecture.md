@@ -148,7 +148,7 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   the work moves on (the pass posts the next handoff), or the issue is paused or closed. It also stops as soon as the
   handoff has an accepted result, whatever happens next: while a person is asked (`need_input`), while checks are
   awaited, and when the work moves on. The stop runs early in the pass and is repeated on every pass, so it is safe when
-  the job is already gone; a failed stop doesn't block the result's handling, is reported as `stopError` and is retried. Stopping revokes the token
+  the job is already gone; a failed stop doesn't block the result's handling, is reported as `stopError` (unless a later stop in the pass succeeds) and is retried. Stopping revokes the token
   from the job's `-git-token` Secret first, then deletes the Job, and its ConfigMap and Secrets go with it; a revoke
   error is logged without the token and doesn't block the delete. A job that ends without a result (it failed, or
   completed and no result showed up within 2 minutes) pauses the issue with a note naming the step and the reason
@@ -211,7 +211,7 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   `{"event":"no_config"}` and passes no issue until a commit fixes it. A failed read (GitHub error, rate limit, network)
   keeps the last good config, logs `{"event":"config_read_failed","error":…}`, and is tried again on the next cycle.
 - **Output.** Stdout gets one JSON line per event, each with `time`: `cycle_start`; `{issue, report}` per pass (the report lists `stopped`, the names of the jobs the pass stopped, and `stopError` when a stop
-  failed, each only when set);
+  failed and no later stop in the pass succeeded, each only when set);
   `{issue?, error}` per error (the message only, one line); `retrospectives` with a report, `retrospective_started`,
   `retrospective_finished`, `retrospective_failed`, `retrospective_gave_up`; `cycle_end` with `issues` and `ms`; `rate_limited`; the config events above;
   `stopping`. Tokens and keys are removed from every line, including error messages.

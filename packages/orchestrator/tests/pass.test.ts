@@ -859,6 +859,21 @@ describe("runPass stops the job of a handoff that has a result", () => {
     expect(await runPass(c, withJobs(ok), issue)).toMatchObject({ outcome: "need_input_waiting", stopped: ["centaur-95-build-r2-aaaaaa"] });
   });
 
+  test("a failed early stop is not reported when a later stop in the same pass succeeds", async () => {
+    const j = jobs();
+    const calls: unknown[] = [];
+    j.stopJobs = async (_issue: number, except?: unknown) => {
+      calls.push(except);
+      if (calls.length === 1) throw new Error("kube down");
+      return ["centaur-95-build-r2-aaaaaa"];
+    };
+    const r = await runPass(fake(result("/pr_ready")), withJobs(j), issue);
+    expect(r).toMatchObject({ outcome: "handoff", stopped: ["centaur-95-build-r2-aaaaaa"] });
+    expect(r).not.toHaveProperty("stopError");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toBeDefined();
+  });
+
   test("without jobs nothing is stopped", async () => {
     expect(await runPass(fake(result("/need_input"), "open", [], perms), ctx, issue)).toEqual({ outcome: "need_input_asked", marked: [], replied: [] });
   });

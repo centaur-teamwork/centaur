@@ -21,3 +21,4 @@ resources:
   - egress-proxy/configmap.yaml
   - egress-proxy/deployment.yaml
   - egress-proxy/service.yaml
+  - orchestrator/rbac.yaml

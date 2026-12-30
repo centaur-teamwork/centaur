@@ -30,3 +30,5 @@ export { parseJobTemplate, jobResources, withOwner, JobResourcesError, REQUIRED_
 export type { JobTemplate, JobInput, JobResources, KubeObject } from "./job-resources.js";
 export { appJwt, installationToken, accessPermissions, revokeToken } from "./app-token.js";
 export type { InstallationTokenOptions, TokenPermissions } from "./app-token.js";
+export { createKubeClient, KubeError } from "./kube.js";
+export type { KubeClient, KubeClientOptions, KubeTransport } from "./kube.js";

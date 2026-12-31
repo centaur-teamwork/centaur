@@ -42,3 +42,13 @@ test("an empty value counts as missing, and the key stays out of the error", () 
     expect((e as Error).message).not.toContain(KEY);
   }
 });
+
+test("the status variables: all three give a status comment, none or part of them never fail", () => {
+  const status = { CENTAUR_STATUS_REPOSITORY: "o/r", CENTAUR_STATUS_ISSUE: "7", CENTAUR_STATUS_BODY: "hello" };
+  expect(readEnv({ ...full, ...status })).toMatchObject({ status: { repository: "o/r", issue: 7, body: "hello" }, statusIncomplete: false });
+  expect(readEnv(full)).toMatchObject({ status: undefined, statusIncomplete: false });
+  expect(readEnv({ ...full, ...status, CENTAUR_STATUS_BODY: "" })).toMatchObject({ status: undefined, statusIncomplete: true });
+  expect(readEnv({ ...full, CENTAUR_STATUS_ISSUE: "7" })).toMatchObject({ status: undefined, statusIncomplete: true });
+  expect(readEnv({ ...full, ...status, CENTAUR_STATUS_ISSUE: "x" })).toMatchObject({ status: undefined, statusIncomplete: true });
+  expect(readEnv({ ...full, ...status, CENTAUR_STATUS_REPOSITORY: "a b" })).toMatchObject({ status: undefined, statusIncomplete: true });
+});

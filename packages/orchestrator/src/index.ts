@@ -48,3 +48,5 @@ export { parseInterval } from "./duration.js";
 export { createRetrospectives, RETROSPECTIVE_MARKER } from "./retrospective.js";
 export type { Retrospectives, RetrospectiveDeps, RetrospectiveCycle, RetrospectiveReport } from "./retrospective.js";
 export { buildRetrospectivePrompt } from "./retrospective-prompt.js";
+export { statusBody, readStatusMarker, syncStatus } from "./status.js";
+export type { StatusState, StatusInput, StatusHint } from "./status.js";

@@ -50,6 +50,8 @@ export type Assessment =
       actions: AssessAction[];
       /** IDs of orchestrator handoffs that don't fit the chain; empty when the chain is sound. */
       broken: number[];
+      /** The sound chain of handoffs, oldest first; the last one is `handoff`. */
+      handoffs: { commentId: number; state: HandoffState }[];
     };
 
 /** Marks who wrote each comment: the agent App and the orchestrator App are told apart by login (a bot with any other login is neither). */
@@ -77,6 +79,7 @@ function signedState(c: IssueComment, ctx: AssessContext): HandoffState | undefi
  */
 export function assessIssue(comments: readonly IssueComment[], ctx: AssessContext): Assessment {
   const handoffIds: number[] = [];
+  const chain: { commentId: number; state: HandoffState }[] = [];
   const broken: number[] = [];
   let latest: { index: number; state: HandoffState } | undefined;
   comments.forEach((c, index) => {
@@ -89,6 +92,7 @@ export function assessIssue(comments: readonly IssueComment[], ctx: AssessContex
       return;
     }
     handoffIds.push(c.id);
+    chain.push({ commentId: c.id, state });
     latest = { index, state };
   });
   if (latest === undefined) return broken.length > 0 ? { kind: "no_handoff", broken } : { kind: "no_handoff" };
@@ -162,7 +166,7 @@ export function assessIssue(comments: readonly IssueComment[], ctx: AssessContex
     }
   }
 
-  const out: Assessment = { kind: "handoff", handoff: { commentId: handoffId, state }, actions, broken };
+  const out: Assessment = { kind: "handoff", handoff: { commentId: handoffId, state }, actions, broken, handoffs: chain };
   if (accepted !== undefined) out.accepted = accepted;
   return out;
 }

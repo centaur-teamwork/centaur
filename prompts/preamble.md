@@ -29,6 +29,8 @@ it, and end with `/need_input`.
 - Work only on issue #{{issue}}, its pull request and the branch `{{branch}}`. Don't comment on, edit or
   label other issues or pull requests.
 - Never add, remove or change `centaur:*` labels. Centaur manages them.
+- Centaur keeps a status comment ("In progress", later the outcome) for your run. It is not a result. Don't edit it, and
+  don't copy its text into your result.
 - Start every comment you post with: `{{role_icon}} {{role_title}} · {{step}}`.
 
 ## Ending your step

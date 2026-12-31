@@ -182,3 +182,21 @@ describe("withOwner", () => {
     expect(() => withOwner(r.promptConfigMap, {})).toThrow(JobResourcesError);
   });
 });
+
+describe("status comment placeholders", () => {
+  const env = (r: ReturnType<typeof jobResources>) =>
+    Object.fromEntries(get(r.job, "spec", "template", "spec").containers[0].env.map((e: any) => [e.name, e.value]));
+  test("filled when the input has a status body, empty otherwise", () => {
+    const withBody = env(jobResources(template, { ...input, statusBody: "hello\n<!-- x -->" }));
+    expect(withBody["CENTAUR_STATUS_REPOSITORY"]).toBe(input.repository);
+    expect(withBody["CENTAUR_STATUS_ISSUE"]).toBe(String(input.issue));
+    expect(withBody["CENTAUR_STATUS_BODY"]).toBe("hello\n<!-- x -->");
+    const without = env(jobResources(template, input));
+    expect([without["CENTAUR_STATUS_REPOSITORY"], without["CENTAUR_STATUS_ISSUE"], without["CENTAUR_STATUS_BODY"]]).toEqual(["", "", ""]);
+  });
+  test("a template without them still parses and builds", () => {
+    const old = TEXT.replace(/ *- name: CENTAUR_STATUS_\w+\n *value: "\$\{STATUS_\w+\}"\n/g, "");
+    expect(old).not.toContain("STATUS_BODY}\"");
+    expect(() => jobResources(parseJobTemplate(old), { ...input, statusBody: "x" })).not.toThrow();
+  });
+});

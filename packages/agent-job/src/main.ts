@@ -5,12 +5,38 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { DEFAULT_PROBE, networkIsClosed, realProbeDeps } from "./egress-probe.js";
 import { EnvError, readEnv } from "./env.js";
-import { TOKEN_FILE, gitConfigEnv, ghWrapperText } from "./git-access.js";
+import { GH_PATH, TOKEN_FILE, gitConfigEnv, ghWrapperText } from "./git-access.js";
 import { capLine, failureReason } from "./failure-reason.js";
 import { modelsJsonText, piArgs } from "./pi-config.js";
 import { startRelay, type Relay } from "./proxy-relay.js";
 import { redact } from "./redact.js";
+import { postStatusComment, type Exec } from "./status-comment.js";
 import { writeTerminationMessage } from "./termination.js";
+
+/** Runs a command with a time limit; the real `Exec`. */
+const realExec: Exec = (command, args, { input, env, timeoutMs }) =>
+  new Promise((resolve) => {
+    const child = spawn(command, args, { env: env as NodeJS.ProcessEnv, stdio: ["pipe", "ignore", "pipe"] });
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stderr.on("data", (d: Buffer) => {
+      if (stderr.length < 2000) stderr += d.toString();
+    });
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      resolve({ code: 127, stderr: e.message });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: timedOut ? null : code, stderr });
+    });
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(input);
+  });
 
 function fail(message: string): never {
   console.error(`agent-job: ${message}`);
@@ -37,6 +63,7 @@ async function main(): Promise<void> {
   const childEnv: Record<string, string | undefined> = { ...process.env };
   // The prompt file path and probe are for this program only.
   delete childEnv["CENTAUR_PROMPT_FILE"];
+  for (const name of ["CENTAUR_STATUS_REPOSITORY", "CENTAUR_STATUS_ISSUE", "CENTAUR_STATUS_BODY"]) delete childEnv[name];
 
   let tokenReadable = true;
   try {
@@ -68,6 +95,21 @@ async function main(): Promise<void> {
     prompt = readFileSync(env.promptFile, "utf8");
   } catch {
     fail("cannot read the prompt file");
+  }
+
+  // Centaur's "in progress" comment, just before Pi starts. A failure never stops the job.
+  if (env.statusIncomplete) console.error("agent-job: status comment not posted: the status variables are incomplete");
+  if (env.status !== undefined) {
+    const ghEnv = { ...process.env };
+    delete ghEnv["CENTAUR_JOB_KEY"];
+    await postStatusComment({
+      ...env.status,
+      readToken: () => readFileSync(TOKEN_FILE, "utf8"),
+      exec: realExec,
+      env: ghEnv,
+      gh: GH_PATH,
+      log: (line) => console.error(line),
+    });
   }
 
   const child = spawn("pi", piArgs({ model: env.model, thinking: env.thinking, prompt }), {

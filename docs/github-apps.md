@@ -4,11 +4,14 @@ Centaur needs **two GitHub Apps**, not one:
 
 - The **orchestrator App** is used only by the orchestrator. It posts the handoff comments, marks and replies to
   results, sets labels and closes issues.
-- The **agent App** is shared by every agent. It pushes branches, comments, opens pull requests and reviews.
+- The **agent App** is shared by every agent. It pushes branches, comments, opens pull requests and reviews. The
+  job's start program also uses it to post the run's "in progress" status comment, and the orchestrator edits that
+  comment to the outcome (an App with Issues write permission can edit any comment on the repository).
 
-**Why two.** With one shared App, an agent could edit or delete the orchestrator's latest handoff, or post a copy
-of an old one, and so rewind the issue. A signature alone can't stop that. With a separate orchestrator App, agents
-can't touch its comments, and Centaur trusts only handoffs that App posted.
+**Why two.** With one shared App, an agent could post a copy of an old handoff, or a handoff of its own, and so
+rewind the issue. With a separate orchestrator App, Centaur trusts only handoffs that App posted. Handoffs are
+protected by their signature, not by who may edit comments: an App with Issues write permission can edit any
+comment, but an edited handoff no longer matches its signature, so Centaur detects it and pauses the issue.
 
 ## Minimum settings
 

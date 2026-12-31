@@ -144,7 +144,7 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   `kubectl proxy`). The prompt uses Centaur's `prompts/preamble.md`, or `preamble.file` (relative to the repository root:
   the parent of `--config`, or the root on GitHub) when `preamble.custom` is true. With `--dry-run` it prints `start job <name>` and makes no token and no
   Kubernetes object. The token, the job key and the two secret files are never printed.
-- **Job life cycle.** A job starts after the handoff for an agent step. It stops, and its GitHub token is revoked, when
+- **Job life cycle.** A job starts after the handoff for an agent step, and posts its status comment before Pi starts (see "Status comments"). It stops, and its GitHub token is revoked, when
   the work moves on (the pass posts the next handoff), or the issue is paused or closed. It also stops as soon as the
   handoff has an accepted result, whatever happens next: while a person is asked (`need_input`), while checks are
   awaited, and when the work moves on. The stop runs early in the pass and is repeated on every pass, so it is safe when
@@ -224,6 +224,34 @@ The loop can run as a Deployment in the `centaur` namespace instead of on a pers
 `packages/orchestrator/Dockerfile`; the manifests are in `deploy/orchestrator/`. It holds the App keys and signing keys in
 a Secret that only it mounts, and it is the only pod with a service account token. Only one may run per repository. See
 [deploy/README.md](../deploy/README.md).
+
+## Status comments
+
+Each run of an agent step has one **status comment**, so a person can see at a glance whether the agent is working, waiting or finished.
+
+- **Start.** Just before it starts Pi, the job's start program (not the model) posts the comment as the agent App: the
+  role, the step, the round and **In progress**. The orchestrator renders the text and passes it to the job in
+  `CENTAUR_STATUS_REPOSITORY`, `CENTAUR_STATUS_ISSUE` and `CENTAUR_STATUS_BODY` (the placeholders `${STATUS_REPOSITORY}`,
+  `${STATUS_ISSUE}` and `${STATUS_BODY}` of the job template, all optional; retrospective jobs leave them empty). If the
+  post fails, the failure is logged and Pi starts anyway.
+- **Marker.** The last line is `<!-- centaur-status: <handoff ID> <running|waiting|done> -->`. Only comments by the agent App or
+  the orchestrator App with that line count. The comment has no `centaur-state`, `centaur-handoff` or `centaur-job` line and its
+  second line never starts with `/`, so it is never read as a handoff or a result. It never changes what a pass decides.
+- **End.** The token is revoked before the job is deleted, so the job can't finish its own comment; the orchestrator does.
+  After every pass (`syncStatus` in `status.ts`) it works out, from the issue's comments, where each comment that is still
+  `running` or `waiting` stands, and edits it in place. Nothing is stored: after a restart the next pass does the same.
+  Outcomes: result accepted (with a link); waiting for input (`/need_input`, until a person answers or the issue closes, then
+  "asked for input"); result not accepted; ended without a result (the job-ended note, with its reason on the pass that posted it);
+  paused at the max rounds; stopped because the issue is paused, parked or closed; stopped without a result; replaced by a newer
+  run. A `done` comment is never touched again. A new run of the same step (for example after un-pausing) posts a new
+  comment and the old one stays as history. Two non-final comments for one handoff: the older one is "replaced".
+- **Missing comment.** If the pass stopped a job and the run has no status comment (the job couldn't post it, someone deleted it,
+  or the run began before this feature), the orchestrator posts one already in its final state, once.
+- **Failures.** A failed edit or post is logged (first line of the message) and never fails or blocks the pass; the next pass tries
+  again. A rate limit is thrown, as everywhere else.
+- **Cost.** One more comment listing per pass, except when the pass changed nothing and its list is still valid.
+- Text taken from a job (the reason) is the already redacted line, shown in a code span without backticks, cut to 200 characters,
+  and dropped if it looks like a secret.
 
 ## Why a job ended
 

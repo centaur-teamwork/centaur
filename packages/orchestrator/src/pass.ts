@@ -1,6 +1,7 @@
 import { assessIssue, withAuthors } from "./assess.js";
 import type { AssessContext, IssueComment } from "./assess.js";
 import { durationMs } from "./duration.js";
+import { isRateLimited } from "./github.js";
 import type { GitHubClient, PullRequestInfo } from "./github.js";
 import { signHandoff } from "./handoff-signature.js";
 import { writeHandoff } from "./handoff.js";
@@ -12,6 +13,8 @@ import type { JobRef } from "./job-lifecycle.js";
 import type { JobStarter } from "./job-starter.js";
 import type { Role } from "./role.js";
 import { show } from "./show.js";
+import { jobEndedLine, statusBody, syncStatus } from "./status.js";
+import type { StatusHint } from "./status.js";
 import { nextState } from "./transition.js";
 import type { Workflow } from "./workflow.js";
 
@@ -37,6 +40,8 @@ export interface PassContext {
   checks: { maxWait: string; maxRounds: number };
   /** Starts the agent job for the latest handoff when it is for an agent step. Leave it out to start nothing. */
   jobs?: Pick<JobStarter, "ensureJob" | "jobStatus" | "stopJobs" | "renewToken">;
+  /** Where log lines go (they never hold a token); defaults to stderr. */
+  log?: (line: string) => void;
   /** The clock; defaults to the real one. For tests. */
   now?: () => Date;
 }
@@ -78,7 +83,6 @@ const brokenLine = "<!-- centaur-broken-chain -->";
 /** How long after a result "no checks" is read as "not registered yet" rather than "no CI". */
 const CHECKS_GRACE_MS = 5 * 60 * 1000;
 const checksStopLine = (id: number) => `<!-- centaur-checks-stop: ${id} -->`;
-const jobEndedLine = (id: number) => `<!-- centaur-job-ended: ${id} -->`;
 /** How long after a job completes without a result the result may still show up in GitHub's lists. */
 const RESULT_GRACE_MS = 2 * 60 * 1000;
 const hasLine = (c: IssueComment, line: string) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === line);
@@ -97,8 +101,42 @@ async function trackHead(client: GitHubClient, context: PassContext, issue: numb
   return { head: pr.head, pr };
 }
 
-/** One pass over an issue: reads it, decides where it stands, and acts once. Safe to run again. */
+/** What a pass learned that its status comment sync can use. */
+interface Trace {
+  info?: { state: "open" | "closed"; labels: string[] };
+  /** The comments as listed; stale once the pass posted anything. */
+  comments?: IssueComment[];
+  /** The handoff the pass assessed. */
+  acted?: number;
+  hint?: StatusHint;
+}
+
+/**
+ * One pass over an issue: reads it, decides where it stands, and acts once; then brings the status comments of the issue up
+ * to date (see status.ts). Safe to run again.
+ */
 export async function runPass(client: GitHubClient, context: PassContext, issue: number): Promise<PassReport> {
+  const trace: Trace = {};
+  const report = await runPassInner(client, context, issue, trace);
+  if (trace.info === undefined) return report;
+  const quiet = report.outcome === "nothing" && report.reason === "no_result" && report.marked.length === 0 && report.replied.length === 0;
+  try {
+    await syncStatus(client, context, issue, {
+      info: trace.info,
+      report,
+      hint: trace.hint,
+      comments: quiet ? trace.comments : undefined,
+      acted: trace.acted,
+    });
+  } catch (e) {
+    if (isRateLimited(e)) throw e;
+    // A failed status comment never fails the pass; the next one works it out again.
+    (context.log ?? ((line: string) => process.stderr.write(`${line}\n`)))(`Status comment of issue #${issue} not updated: ${((e instanceof Error ? e.message : String(e)).split(/\r?\n/)[0] ?? "").slice(0, 200)}`);
+  }
+  return report;
+}
+
+async function runPassInner(client: GitHubClient, context: PassContext, issue: number, trace: Trace): Promise<PassReport> {
   const marked: number[] = [];
   const replied: number[] = [];
   let job: "started" | "exists" | undefined;
@@ -131,6 +169,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
       round: state.round,
       handoffId,
       pullRequest: pr?.number,
+      statusBody: statusBody({ role, step: state.step, round: state.round, handoffId, state: { kind: "running" } }),
     });
   };
 
@@ -164,6 +203,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   };
 
   const info = await client.getIssue(issue);
+  trace.info = info;
 
   /**
    * The one place that posts a handoff. Adds the label of the new step before posting (a failure then leaves the old
@@ -203,6 +243,8 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
     people: context.people,
   };
   const assessment = assessIssue(comments, ctx);
+  trace.comments = comments;
+  if (assessment.kind === "handoff") trace.acted = assessment.handoff.commentId;
   const broken = assessment.broken ?? [];
   if (broken.length > 0) {
     await client.addLabel(issue, PAUSED_LABEL);
@@ -294,6 +336,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
       running = status.state === "running";
       if (reason !== undefined) {
         await client.addLabel(issue, PAUSED_LABEL);
+        trace.hint = { kind: "job_ended", handoffId: latest.commentId, reason };
         await client.postComment(
           issue,
           `🧭 Centaur · paused\n\nThe job for step \`${latest.state.step}\` ended without a result: ${reason}. The issue is paused; a person decides what happens next. Removing \`${PAUSED_LABEL}\` starts the step again with fresh limits.\n\n${endedLine}`,
@@ -363,6 +406,7 @@ export async function runPass(client: GitHubClient, context: PassContext, issue:
   });
 
   if (transition.kind === "limit_reached") {
+    trace.hint = { kind: "limit_reached", handoffId: assessment.handoff.commentId, name: accepted.name, url: accepted.url };
     await client.addLabel(issue, PAUSED_LABEL);
     await stopAll();
     await client.postComment(

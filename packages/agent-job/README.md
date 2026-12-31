@@ -38,7 +38,16 @@ In order, when the container starts:
 | `CENTAUR_JOB_KEY` | required: the signed job key; Pi reads it from its environment |
 | `CENTAUR_THINKING` | optional: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |
 | `CENTAUR_GIT_NAME`, `CENTAUR_GIT_EMAIL` | optional: git's user name and email |
+| `CENTAUR_STATUS_REPOSITORY`, `CENTAUR_STATUS_ISSUE`, `CENTAUR_STATUS_BODY` | optional, all three or none: the repository, the issue number and the text of the "in progress" status comment. If one is missing the comment is skipped (logged), and the job still runs. They are not passed on to Pi |
 | `CENTAUR_EGRESS_PROBE` | optional: `host:port` to probe instead of `1.1.1.1:443` |
+
+## The status comment
+
+Just before it starts Pi (after the network check and the git setup), the start program posts the comment text it
+got in `CENTAUR_STATUS_BODY` on the issue, with `gh api -X POST repos/<repo>/issues/<n>/comments`. The token is put in
+the environment of that one `gh` process only, never Pi's. It waits at most 15 seconds. A failure (GitHub
+unreachable, a missing permission, a timeout) is logged as one redacted line and Pi starts anyway; Centaur then posts the
+final status itself. The program never edits the comment: Centaur does, when the step ends.
 
 ## The token file
 

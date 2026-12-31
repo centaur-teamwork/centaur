@@ -4,7 +4,7 @@ import { durationMs } from "./duration.js";
 import { isRateLimited } from "./github.js";
 import type { GitHubClient, PullRequestInfo } from "./github.js";
 import { signHandoff } from "./handoff-signature.js";
-import { startNumber, writeHandoff } from "./handoff.js";
+import { completedStep, startNumber, writeHandoff } from "./handoff.js";
 import type { HandoffState } from "./handoff.js";
 import { readResultComment } from "./result-comment.js";
 import type { ExpectedResult } from "./result-comment.js";
@@ -227,7 +227,8 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
     const roleName = context.workflow.steps[state.step]!.role;
     if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
     const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
-    const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, startNumber: startNumber(earlierThan(0), state.step), ...extra });
+    const completed = completedStep(earlierThan(0), state);
+    const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, startNumber: startNumber(earlierThan(0), state.step), ...(completed !== undefined ? { completed } : {}), ...extra });
     const label = stepLabel(state.step);
     if (label !== undefined && !info.labels.includes(label)) await client.addLabel(issue, label);
     const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));

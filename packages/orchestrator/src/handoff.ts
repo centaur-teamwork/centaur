@@ -41,11 +41,22 @@ export interface HandoffInput {
    * Without it the line shows `state.round`, the loop counter.
    */
   startNumber?: number;
+  /** The step that ended with `state.result` (see `completedStep`). Without it the header shows the result alone. */
+  completed?: string;
 }
 
 /** How often `step` has started on the issue: its handoffs among `earlier` (the sound chain before this handoff), plus this start. */
 export function startNumber(earlier: readonly { state: { step: string } }[], step: string): number {
   return earlier.filter((h) => h.state.step === step).length + 1;
+}
+
+/**
+ * The step that ended with `state`'s result: the step of the last handoff in `earlier` (the sound chain before this
+ * handoff) that doesn't carry the same result. A restart repeats the result of the handoff it restarts, so those are skipped.
+ */
+export function completedStep(earlier: readonly { state: HandoffState }[], state: HandoffState): string | undefined {
+  if (state.result_url === undefined) return undefined;
+  return earlier.findLast((h) => h.state.result_url !== state.result_url)?.state.step;
 }
 
 const STATE_LINE = /^<!-- centaur-state: (.*) -->$/;
@@ -89,39 +100,38 @@ export function writeHandoff(input: HandoffInput): string {
   if (state.result_url !== undefined && !state.result) {
     throw new Error("A result URL needs the result's name.");
   }
-  const out: string[] = [`🧭 Centaur · ${state.step}`, ""];
-  if (state.result_url !== undefined) out.push(`Accepted: [/${state.result}](${state.result_url})`, "");
-  // A handoff without an accepted result has no "Accepted:" line to say why it starts.
-  if (state.result_url === undefined && input.restarted !== true) {
-    out.push(state.previous === undefined ? "The issue entered the workflow." : "A person started the issue again.", "");
+  if (state.answer_url !== undefined && state.result_url === undefined) throw new Error("An answer URL needs the result URL.");
+
+  // The header: what ended and how. The lines below it say more about why this step starts.
+  let header = "🧭 **Centaur**";
+  if (state.result_url !== undefined) {
+    if (input.completed !== undefined) header += ` · Completed: \`${input.completed}\``;
+    header += ` · Result: [\`${state.result}\`](${state.result_url})`;
+  } else if (input.restarted !== true) {
+    header += state.previous === undefined ? " · The issue entered the workflow." : " · A person started the issue again.";
   }
+  const out: string[] = [header];
+  if (input.checks !== undefined) out.push(`Checks failed on #${input.checks.pr} at commit ${input.checks.head.slice(0, 7)}.`);
+  if (input.conflict !== undefined) {
+    out.push(
+      `Merge conflict on #${input.conflict.pr} at commit ${input.conflict.head.slice(0, 7)}: it no longer merges cleanly with its base branch. Merge it in, resolve the conflict and push.`,
+    );
+  }
+  if (state.answer_url !== undefined) out.push(`Answer: ${state.answer_url}`);
+  if (input.restarted === true) out.push("The job ended without a result. The step starts again with fresh limits.");
+
   const shown = input.startNumber !== undefined && Number.isSafeInteger(input.startNumber) && input.startNumber >= 1 ? input.startNumber : state.round;
-  let start = `Step \`${state.step}\` starts (round ${shown}): ${role.icon} ${role.title}`;
+  let start = `**Now: \`${state.step}\`** · Round: ${shown} · Role: ${role.icon} ${role.title}`;
   if (role.kind === "human") {
     const people = input.people ?? [];
     if (people.length > 0) start += ` ${people.map((p) => `@${p}`).join(" ")}`;
   }
-  if (input.checks !== undefined) {
-    out.splice(out.length - 1, 0, `Checks failed on #${input.checks.pr} at commit ${input.checks.head.slice(0, 7)}.`);
-  }
-  if (input.conflict !== undefined) {
-    out.splice(
-      out.length - 1,
-      0,
-      `Merge conflict on #${input.conflict.pr} at commit ${input.conflict.head.slice(0, 7)}: it no longer merges cleanly with its base branch. Merge it in, resolve the conflict and push.`,
-    );
-  }
-  if (state.answer_url !== undefined) {
-    if (state.result_url === undefined) throw new Error("An answer URL needs the result URL.");
-    out.splice(out.length - 1, 0, `Answer: ${state.answer_url}`);
-  }
-  if (input.restarted === true) out.splice(out.length - 1, 0, "The job ended without a result. The step starts again with fresh limits.");
-  out.push(start, "");
-  if (role.kind === "human") {
-    for (const [name, result] of Object.entries(step.results)) {
-      out.push(`- \`/${name}\`: ${result.description}`);
-    }
-    if (Object.keys(step.results).length > 0) out.push("");
+  out.push("", start, "");
+  const results = Object.entries(step.results);
+  if (role.kind === "human" && results.length > 0) {
+    out.push("Please respond with one of these as the first line of your comment, with any details on the lines below:");
+    for (const [name, result] of results) out.push(`- \`/${name}\`: ${result.description}`);
+    out.push("");
   }
   out.push(`<!-- centaur-state: ${JSON.stringify(stateJson(state))} -->`);
   return out.join("\n");

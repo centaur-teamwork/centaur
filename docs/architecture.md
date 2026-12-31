@@ -27,21 +27,23 @@ Every design choice is checked against three principles: harmony, not competitio
 ## Handoff comments
 
 The issue is Centaur's only record of where work stands, and that record is its **handoff comments**. A handoff
-hands a step to a role. It has a header line (`🧭 Centaur · <step>`), the accepted result that led to it (with a
-link), the line `Step <step> starts (round <n>): <role>` with the people for a person's role, and, for a
-person's role, the results to choose from. It ends with a hidden state line, `<!-- centaur-state: {...} -->`,
+hands a step to a role. Its header line says which step ended and how (`🧭 **Centaur** · Completed: <step> · Result:
+<result>`, the result linked), then comes the line for the step that starts (`**Now: <step>** · Round: <n> · Role:
+<role>`) with the people for a person's role, and, for a
+person's role, the results to choose from and how to reply. It ends with a hidden state line, `<!-- centaur-state: {...} -->`,
 which records the step, its round (the loop counter that `max_rounds` limits), the result that led to it and the agent step that last pushed to the pull
 request, and the comment ID of the handoff before it (`previous`; none on the first), and then the signature line.
 
-The `<n>` in the step line is **not** the state's `round`. It counts how often the step has started on the issue: the
+The `<n>` in the `Now:` line is **not** the state's `round`. It counts how often the step has started on the issue: the
 handoffs for that step in the sound chain before this one, plus one. Every handoff is a start, so the opening handoff,
 a restart, a result that sends work back or moves it on, a `need_input` answer, a checks or merge-conflict send-back and a resume each
 count, and old handoffs count like new ones (the number is worked out when the handoff is posted, from the chain; it
-is not stored). So a handoff can say `round 3` while its state line says `"round":1`. The reason for the start is the
-`Accepted: [/<result>](<url>)` line (with `Answer:`, `Checks failed on …` or `Merge conflict on …` where they apply). Two handoffs have no
-accepted result and get a short line instead: `The issue entered the workflow.` for the opening handoff and `A person
+is not stored). So a handoff can say `Round: 3` while its state line says `"round":1`. The reason for the start is the
+header's linked result (with `Answer:`, `Checks failed on …` or `Merge conflict on …` where they apply). Two handoffs have no
+accepted result and say why in the header instead: `The issue entered the workflow.` for the opening handoff and `A person
 started the issue again.` for a restart of a parked issue; a resume after a pause has the line about the job that ended.
-If the number isn't given, the line shows the state's `round`, as before.
+`Completed:` names the step whose handoff came before the first one carrying that result, so a resume, which repeats
+the result, still names the right step. If the number isn't given, the line shows the state's `round`, as before.
 
 **Only handoffs posted by the orchestrator App count**; a correctly signed copy posted by anyone else, the agent
 App included, is just a comment. The orchestrator's handoffs form a **chain**: the first has no `previous` and each
@@ -55,17 +57,17 @@ cycle), adds `centaur:need-input` to the issue and posts nothing. The first comm
 result comment for the step, and whose author has write, maintain or admin permission on the repository is the
 answer. Then the pass posts a new signed handoff for the same step and the same state `round` (the loop counter), whose state records the result
 `need_input` with the agent's result URL and keeps `last_push`, and whose text links the answer on the line after
-the accepted line (`Answer: <url>`, `answer_url` in the state). After that it removes the label. A label left on the
+the header line (`Answer: <url>`, `answer_url` in the state). After that it removes the label. A label left on the
 issue when the accepted result isn't `need_input` is removed. The code is in `pass.ts`.
 
 **Before the next step: merge state and checks.** When an agent step ends with an accepted result that leads to a next step or to closing, and
 the issue's pull request is open, the pass first reads whether the pull request merges cleanly (`getMergeable`, GitHub's `mergeable`), then the checks on its head.
-*Merge state:* while GitHub hasn't computed it (or reports it for another head than the one the pass read) the pass posts nothing (`merge_pending`); past `checks.max_wait` after the result comment it pauses the issue once (`merge_timeout`, line `<!-- centaur-merge-stop: <result id> -->`). A conflict is read before the checks because CI doesn't run on a conflicting pull request and resolving the conflict runs it again. On a conflict the pass posts a handoff for the step in `last_push`, with the result `merge_conflict`, the same state `round`, a `Merge conflict on #<pr> at commit <sha>: …` line after the accepted line and `send_backs` in the state. Beyond `checks.max_rounds` send-backs in a row (`merge_limit`, line `<!-- centaur-merge-limit: <result id> -->`), or with no `last_push`, it pauses the issue once instead. If a person removes `centaur:paused` after the `merge_limit` pause (not after `merge_timeout` or the no-`last_push` pause) and the pull request still conflicts, the count starts again at 1; the same pause after failed checks (`checks_limit`) doesn't reset it. A conflict is only looked for when an agent step's result is accepted, so nothing is sent back while a job runs or during a person's step. If the call to GitHub fails, the pass fails, posts nothing and the next pass tries again.
+*Merge state:* while GitHub hasn't computed it (or reports it for another head than the one the pass read) the pass posts nothing (`merge_pending`); past `checks.max_wait` after the result comment it pauses the issue once (`merge_timeout`, line `<!-- centaur-merge-stop: <result id> -->`). A conflict is read before the checks because CI doesn't run on a conflicting pull request and resolving the conflict runs it again. On a conflict the pass posts a handoff for the step in `last_push`, with the result `merge_conflict`, the same state `round`, a `Merge conflict on #<pr> at commit <sha>: …` line after the header line and `send_backs` in the state. Beyond `checks.max_rounds` send-backs in a row (`merge_limit`, line `<!-- centaur-merge-limit: <result id> -->`), or with no `last_push`, it pauses the issue once instead. If a person removes `centaur:paused` after the `merge_limit` pause (not after `merge_timeout` or the no-`last_push` pause) and the pull request still conflicts, the count starts again at 1; the same pause after failed checks (`checks_limit`) doesn't reset it. A conflict is only looked for when an agent step's result is accepted, so nothing is sent back while a job runs or during a person's step. If the call to GitHub fails, the pass fails, posts nothing and the next pass tries again.
 *Checks:* the pass then reads the checks. While they are pending it
 posts nothing (`checks_pending`); past `checks.max_wait` after the result comment it pauses the issue once
 (`checks_timeout`). Within 5 minutes of the result comment (a fixed grace period, as CI may not have registered its runs on a new head yet) "no checks" counts as pending; after that, no checks or passed checks change nothing. Failed checks send the work back: the pass posts a
 handoff for the step in `last_push`, with the result `checks_failed`, the same state `round`, a `Checks failed on #<pr> at
-commit <sha>.` line after the accepted line, and `send_backs` in the state counting the `checks_failed` and `merge_conflict` send-backs in a row (any
+commit <sha>.` line after the header line, and `send_backs` in the state counting the `checks_failed` and `merge_conflict` send-backs in a row (any
 other handoff leaves it out; handoffs written with the old key `checks_failures` are still read). Beyond `checks.max_rounds` send-backs in a row, or with no `last_push`, the pass pauses the
 issue once instead. Person steps, built-in results and issues without an open pull request never read the merge state or the checks.
 The code is in `pass.ts`.

@@ -287,9 +287,9 @@ describe("runPass", () => {
       expect(stateOf(body)).toEqual({
         step: "build", round: 1, result_url: "u11", result: "checks_failed", last_push: "build", head: B, previous: 10, send_backs: 1,
       });
-      expect(body).toContain("Accepted: [/checks_failed](u11)\nChecks failed on #5 at commit bbbbbbb.");
+      expect(body).toContain("Result: [`checks_failed`](u11)\nChecks failed on #5 at commit bbbbbbb.");
       // the second start of `build`, while the state's loop round stays 1
-      expect(body).toContain("Step `build` starts (round 2):");
+      expect(body).toContain("**Now: `build`** · Round: 2");
       expect(c.checks).toBe("failed");
     });
 
@@ -421,8 +421,8 @@ describe("runPass", () => {
       expect(stateOf(body)).toEqual({
         step: "build", round: 1, result_url: "u11", result: "merge_conflict", last_push: "build", head: B, previous: 10, send_backs: 1,
       });
-      expect(body).toContain("Accepted: [/merge_conflict](u11)\nMerge conflict on #5 at commit bbbbbbb");
-      expect(body).toContain("Step `build` starts (round 2):");
+      expect(body).toContain("Result: [`merge_conflict`](u11)\nMerge conflict on #5 at commit bbbbbbb");
+      expect(body).toContain("**Now: `build`** · Round: 2");
       expect(c.checkReads).toBe(0); // assumption 3: the conflict comes before the checks
     });
 
@@ -640,7 +640,7 @@ describe("runPass", () => {
       expect(await runPass(c, ctx, issue)).toEqual({ outcome: "need_input_answered", commentId: 1000, marked: [], replied: [] });
       expect(builtIn(c.labels)).toEqual([]);
       const text = readSignedHandoff(key, repo, issue, c.comments.at(-1)!.body)!;
-      expect(text).toContain("Accepted: [/need_input](u11)\nAnswer: u12\n");
+      expect(text).toContain("Result: [`need_input`](u11)\nAnswer: u12\n");
       expect(readHandoffState(text, workflow)).toEqual({
         step: "build", round: 2, result: "need_input", result_url: "u11", answer_url: "u12", last_push: "build", previous: 10,
       });
@@ -900,7 +900,7 @@ describe("runPass ending and stopping jobs", () => {
     const r = await runPass(c2, withJobs(j2), issue);
     expect(r).toMatchObject({ outcome: "handoff", commentId: 1000 });
     const body = c2.comments[2]!.body;
-    expect(body).toContain("Step `build` starts (round 2)");
+    expect(body).toContain("**Now: `build`** · Round: 2");
     expect(body).toContain("starts again with fresh limits");
     expect(body).toContain('"previous":10');
     expect(j2.statusFor).toEqual([]);
@@ -1127,17 +1127,17 @@ describe("entry, step labels and parking", () => {
     const review = c.comments.at(-1)!;
     c.comments.push(human(2004, "alice", "/revise_analysis\nmore"));
     await runPass(c, ctx, issue); // triage again
-    const triage = c.comments.filter((x) => x.body.includes("🧭 Centaur · triage"));
+    const triage = c.comments.filter((x) => x.body.includes("**Now: `triage`**"));
     expect(triage).toHaveLength(3);
     const [a, b, d] = triage.map((x) => x.body);
     expect(a).toContain("The issue entered the workflow.");
-    expect(a).toContain("Step `triage` starts (round 1):");
-    expect(b).toContain("Accepted: [/need_input](u2001)\nAnswer: u2002\n");
-    expect(b).toContain("Step `triage` starts (round 2):");
+    expect(a).toContain("**Now: `triage`** · Round: 1");
+    expect(b).toContain("Result: [`need_input`](u2001)\nAnswer: u2002\n");
+    expect(b).toContain("**Now: `triage`** · Round: 2");
     expect(b).not.toContain("entered the workflow");
-    expect(d).toContain("Accepted: [/revise_analysis](u2004)");
-    expect(d).toContain("Step `triage` starts (round 3):");
-    expect(review.body).toContain("Step `requirements_review` starts (round 1):");
+    expect(d).toContain("Completed: `requirements_review` · Result: [`revise_analysis`](u2004)");
+    expect(d).toContain("**Now: `triage`** · Round: 3");
+    expect(review.body).toContain("**Now: `requirements_review`** · Round: 1");
     // the signed state keeps the loop counter
     expect(stateOf(c).round).toBe(1);
   });
@@ -1279,7 +1279,7 @@ describe("entry, step labels and parking", () => {
     expect(await runPass(c, { ...ctx, jobs: jobs() }, issue)).toMatchObject({ outcome: "handoff", commentId: 1000 });
     const body = c.comments.at(-1)!.body;
     expect(body).toContain("A person started the issue again.");
-    expect(body).toContain("Step `triage` starts (round 2):");
+    expect(body).toContain("**Now: `triage`** · Round: 2");
     expect(stateOf(c)).toEqual({ step: "triage", round: 1, previous: 10 });
   });
 

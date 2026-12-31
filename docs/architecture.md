@@ -296,6 +296,8 @@ Each run of an agent step has one **status comment**, so a person can see at a g
   - **Frozen.** The figures of a `waiting` comment are read once, when it is edited to `waiting`, and kept in the hidden line; they are
     not read again when a person answers. A comment replaced by a newer run shows no proxy figures: the job's record belongs to the newer run.
     If the proxy can't be reached at the moment of the first edit, those figures stay "not available".
+    The hidden line carries a signature (HMAC with the orchestrator's key, bound to the repository, issue and handoff). The agent can edit its
+    own status comment, so a line without a valid signature is ignored: the proxy is asked instead, and model and effort fall back to the role's settings.
   - Only numbers, the model name (letters, digits and `._:/-`), the effort level and the spend label go into the comment. Nothing of the
     prompt or of a job's output does.
 - **Missing comment.** If the pass stopped a job and the run has no status comment (the job couldn't post it, someone deleted it,

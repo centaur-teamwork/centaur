@@ -186,7 +186,7 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
       round: state.round,
       handoffId,
       pullRequest: pr?.number,
-      statusBody: statusBody({ role, step: state.step, round: startNumber(earlierThan(handoffId), state.step), handoffId, state: { kind: "running" }, run: { model: role.model.default, effort: role.model.thinking } }),
+      statusBody: statusBody({ role, step: state.step, round: startNumber(earlierThan(handoffId), state.step), handoffId, state: { kind: "running" }, run: { model: role.model.default, effort: role.model.thinking }, sign: { key: context.key, repository: context.repository, issue } }),
     });
   };
 

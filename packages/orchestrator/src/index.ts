@@ -52,5 +52,6 @@ export type { Retrospectives, RetrospectiveDeps, RetrospectiveCycle, Retrospecti
 export { buildRetrospectivePrompt } from "./retrospective-prompt.js";
 export { httpUsageSource, proxyJobId, parseJobUsage } from "./run-usage.js";
 export type { JobUsage, UsageSource, HttpUsageSourceOptions } from "./run-usage.js";
+export type { RunSigner } from "./status.js";
 export { statusBody, readStatusMarker, readRunFigures, syncStatus } from "./status.js";
 export type { StatusState, StatusInput, StatusHint, RunFigures } from "./status.js";

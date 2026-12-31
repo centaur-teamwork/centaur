@@ -36,7 +36,7 @@ const note = (id: number, handoffId: number): GitHubComment => ({
 /** The status comment as Centaur writes it: the role's current model and effort, and any figures given. */
 const statusOf = (step: string, round: number, handoffId: number, state: StatusState = { kind: "running" }, figures: RunFigures = {}) => {
   const role = roles[workflow.steps[step]!.role]! as AgentRole;
-  return statusBody({ role, step, round, handoffId, state, run: { model: role.model.default, effort: role.model.thinking, ...figures } });
+  return statusBody({ role, step, round, handoffId, state, run: { model: role.model.default, effort: role.model.thinking, ...figures }, sign: { key, repository: repo, issue } });
 };
 const status = (id: number, step: string, round: number, handoffId: number, author = BOT, state?: StatusState): GitHubComment => ({
   id, url: `u${id}`, author, isApp: true, createdAt: T0, body: statusOf(step, round, handoffId, state),
@@ -445,9 +445,29 @@ describe("run figures in the status comment", () => {
     expect(bodyOf(c, 11)).not.toContain("99 turns");
   });
 
+  test("a hidden line the orchestrator did not sign (the agent edited the comment) is not trusted: the proxy is asked", async () => {
+    const forged = statusBody({ role: roles["developer"] as AgentRole, step: "build", round: 2, handoffId: 10, state: { kind: "waiting", url: "u12" }, run: { model: "forged-model", effort: "low", durationMs: 1000, usage: usage({ turns: 1 }) } });
+    expect(forged).not.toContain('"sig"');
+    const c = fake([handoff(10, build), { ...status(11, "build", 2, 10), body: forged }, timed(result(12, "build", "pr_ready", 10))]);
+    const asked: string[] = [];
+    await runPass(c, withUsage(jobs(), { read: async (id) => (asked.push(id), usage({ turns: 37 })) }), issue);
+    expect(asked).toHaveLength(1);
+    expect(bodyOf(c, 11)).toContain("37 turns");
+    expect(bodyOf(c, 11)).not.toContain("forged-model");
+    expect(bodyOf(c, 11)).not.toMatch(/ 1 turn /);
+    // a signed line with a changed figure fails too
+    const signed = statusOf("build", 2, 10, { kind: "waiting", url: "u12" }, { usage: usage({ turns: 9 }) });
+    const tampered = signed.replace('"turns":9', '"turns":1');
+    expect(tampered).not.toBe(signed);
+    const sg = { signer: { key, repository: repo, issue }, handoffId: 10 };
+    expect(readRunFigures(signed, sg)?.usage?.turns).toBe(9);
+    expect(readRunFigures(tampered, sg)).toBeUndefined();
+    expect(readRunFigures(signed, { ...sg, handoffId: 11 })).toBeUndefined();
+  });
+
   test("model and effort come from the comment's hidden line, not from today's role settings", async () => {
     const dev = roles["developer"] as AgentRole;
-    const old = statusBody({ role: dev, step: "build", round: 2, handoffId: 10, state: { kind: "running" }, run: { model: "older-model", effort: "low" } });
+    const old = statusBody({ role: dev, step: "build", round: 2, handoffId: 10, state: { kind: "running" }, run: { model: "older-model", effort: "low" }, sign: { key, repository: repo, issue } });
     const c = fake([handoff(10, build), { ...status(11, "build", 2, 10), body: old }, result(12, "build", "pr_ready", 10)]);
     await runPass(c, context(jobs()), issue);
     expect(bodyOf(c, 11)).toContain("Model `older-model` · effort `low`");

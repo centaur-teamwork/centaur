@@ -7,6 +7,8 @@ import { isRateLimited } from "./github.js";
 import type { GitHubClient } from "./github.js";
 import { startNumber } from "./handoff.js";
 import type { HandoffState } from "./handoff.js";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 import { checkJobCode } from "./job-code.js";
 import type { PassContext, PassReport } from "./pass.js";
 import { parseJobUsage, proxyJobId } from "./run-usage.js";
@@ -48,6 +50,15 @@ export interface StatusInput {
   handoffId: number;
   state: StatusState;
   run?: RunFigures | undefined;
+  /** When given, the hidden figures line is signed with the orchestrator's key, so only the orchestrator's own lines are trusted later. */
+  sign?: RunSigner | undefined;
+}
+
+/** What signs (and checks) a status comment's hidden figures line. */
+export interface RunSigner {
+  key: Uint8Array;
+  repository: string;
+  issue: number;
 }
 
 const MAX_REASON = 200;
@@ -141,7 +152,7 @@ function figureLines(state: StatusState, run: RunFigures | undefined): string {
 const RUN_LINE = /^<!-- centaur-run: (\{.*\}) -->$/;
 
 /** The figures kept in a comment's hidden line: only the checked model and effort and numbers. */
-function runLine(run: RunFigures | undefined): string {
+function runLine(run: RunFigures | undefined, handoffId: number, sign: RunSigner | undefined): string {
   const out: Record<string, unknown> = {};
   if (validModel(run?.model)) out["model"] = run.model;
   if (validEffort(run?.effort)) out["effort"] = run.effort;
@@ -150,11 +161,23 @@ function runLine(run: RunFigures | undefined): string {
     const { firstAt: _firstAt, ...usage } = run.usage;
     out["usage"] = usage;
   }
+  if (sign !== undefined) out["sig"] = runSig(sign, handoffId, JSON.stringify(out));
   return `<!-- centaur-run: ${JSON.stringify(out)} -->`;
 }
 
+/** The first 128 bits of HMAC-SHA256 over the repository, issue, handoff and the line's figures (without the signature). */
+function runSig(s: RunSigner, handoffId: number, payload: string): string {
+  return createHmac("sha256", s.key).update(JSON.stringify(["centaur-run", s.repository, s.issue, handoffId, payload]), "utf8").digest("hex").slice(0, 32);
+}
+
+function sigOk(s: RunSigner, handoffId: number, o: Record<string, unknown>): boolean {
+  const { sig, ...rest } = o;
+  if (typeof sig !== "string" || !/^[0-9a-f]{32}$/.test(sig)) return false;
+  return timingSafeEqual(Buffer.from(runSig(s, handoffId, JSON.stringify(rest)), "ascii"), Buffer.from(sig, "ascii"));
+}
+
 /** The figures in a status comment's hidden line; whatever is missing or not valid is left out. `undefined` if there is no such line. */
-export function readRunFigures(body: string): RunFigures | undefined {
+export function readRunFigures(body: string, verify?: { signer: RunSigner; handoffId: number }): RunFigures | undefined {
   for (const l of body.split(/\r?\n/)) {
     const m = RUN_LINE.exec(l.trim());
     if (m === null) continue;
@@ -162,6 +185,8 @@ export function readRunFigures(body: string): RunFigures | undefined {
       const v: unknown = JSON.parse(m[1]!);
       if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
       const o = v as Record<string, unknown>;
+      // The agent can edit its status comment, so a line the orchestrator did not sign proves nothing.
+      if (verify !== undefined && !sigOk(verify.signer, verify.handoffId, o)) return undefined;
       const usage = parseJobUsage(o["usage"]);
       const ms = o["durationMs"];
       return {
@@ -182,7 +207,7 @@ const markerLine = (handoffId: number, state: StatusState): string =>
 
 /** The text of a status comment. The first line is the header, the second the status (never starting with `/`), the last the marker. */
 export function statusBody(input: StatusInput): string {
-  return `${input.role.icon} ${input.role.title} · ${input.step} · round ${input.round}\n\n${sentence(input.state)}\n\n${figureLines(input.state, input.run)}\n\n${runLine(input.run)}\n${markerLine(input.handoffId, input.state)}`;
+  return `${input.role.icon} ${input.role.title} · ${input.step} · round ${input.round}\n\n${sentence(input.state)}\n\n${figureLines(input.state, input.run)}\n\n${runLine(input.run, input.handoffId, input.sign)}\n${markerLine(input.handoffId, input.state)}`;
 }
 
 const MARKER = /^<!-- centaur-status: ([1-9][0-9]{0,18}) (running|waiting|done) -->$/;
@@ -318,7 +343,7 @@ export async function syncStatus(client: GitHubClient, context: PassContext, iss
     const role = entry === undefined ? undefined : roleOf(entry.state);
     if (entry === undefined || role === undefined) return undefined;
     // The model and effort the run started with are in the comment the orchestrator wrote for it; the role's settings are the fallback.
-    const kept = existing === undefined ? undefined : readRunFigures(existing.comment.body);
+    const kept = existing === undefined ? undefined : readRunFigures(existing.comment.body, { signer: { key: context.key, repository: context.repository, issue }, handoffId: id });
     const model = kept?.model ?? role.model.default;
     const effort = kept?.effort ?? role.model.thinking;
     if (state.kind === "running") return { model, effort };
@@ -342,7 +367,7 @@ export async function syncStatus(client: GitHubClient, context: PassContext, iss
     const entry = chain.find((h) => h.commentId === id);
     const role = entry === undefined ? undefined : roleOf(entry.state);
     if (entry === undefined || role === undefined) return undefined;
-    return statusBody({ role, step: entry.state.step, round: startNumber(chain.slice(0, chain.indexOf(entry)), entry.state.step), handoffId: id, state, run });
+    return statusBody({ role, step: entry.state.step, round: startNumber(chain.slice(0, chain.indexOf(entry)), entry.state.step), handoffId: id, state, run, sign: { key: context.key, repository: context.repository, issue } });
   };
 
   /** Runs one GitHub write; a failure is logged, a rate limit is thrown. */

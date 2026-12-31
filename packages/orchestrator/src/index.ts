@@ -14,7 +14,7 @@ export { jobCode, checkJobCode } from "./job-code.js";
 export { readResultComment } from "./result-comment.js";
 export type { ExpectedResult, ResultComment } from "./result-comment.js";
 export { signHandoff, readSignedHandoff } from "./handoff-signature.js";
-export { writeHandoff, readHandoffState } from "./handoff.js";
+export { writeHandoff, readHandoffState, startNumber } from "./handoff.js";
 export type { HandoffState, HandoffInput } from "./handoff.js";
 export { nextState } from "./transition.js";
 export type { Transition, TransitionInput } from "./transition.js";

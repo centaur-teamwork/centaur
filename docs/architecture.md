@@ -30,8 +30,19 @@ The issue is Centaur's only record of where work stands, and that record is its 
 hands a step to a role. It has a header line (`🧭 Centaur · <step>`), the accepted result that led to it (with a
 link), the line `Step <step> starts (round <n>): <role>` with the people for a person's role, and, for a
 person's role, the results to choose from. It ends with a hidden state line, `<!-- centaur-state: {...} -->`,
-which records the step, its round, the result that led to it and the agent step that last pushed to the pull
+which records the step, its round (the loop counter that `max_rounds` limits), the result that led to it and the agent step that last pushed to the pull
 request, and the comment ID of the handoff before it (`previous`; none on the first), and then the signature line.
+
+The `<n>` in the step line is **not** the state's `round`. It counts how often the step has started on the issue: the
+handoffs for that step in the sound chain before this one, plus one. Every handoff is a start, so the opening handoff,
+a restart, a result that sends work back or moves it on, a `need_input` answer, a checks send-back and a resume each
+count, and old handoffs count like new ones (the number is worked out when the handoff is posted, from the chain; it
+is not stored). So a handoff can say `round 3` while its state line says `"round":1`. The reason for the start is the
+`Accepted: [/<result>](<url>)` line (with `Answer:` or `Checks failed on …` where they apply). Two handoffs have no
+accepted result and get a short line instead: `The issue entered the workflow.` for the opening handoff and `A person
+started the issue again.` for a restart of a parked issue; a resume after a pause has the line about the job that ended.
+If the number isn't given, the line shows the state's `round`, as before.
+
 **Only handoffs posted by the orchestrator App count**; a correctly signed copy posted by anyone else, the agent
 App included, is just a comment. The orchestrator's handoffs form a **chain**: the first has no `previous` and each
 later one names the one before it. Centaur trusts the last handoff of an unbroken chain. If a handoff doesn't fit
@@ -42,7 +53,7 @@ the handoff record is out of order and a person must check it. The code is in
 **Answering `need_input`.** When an agent's accepted result is `need_input`, the pass stops the step's job (see Job life
 cycle), adds `centaur:need-input` to the issue and posts nothing. The first comment after that result that comes from a person (not a bot), isn't a
 result comment for the step, and whose author has write, maintain or admin permission on the repository is the
-answer. Then the pass posts a new signed handoff for the same step and round, whose state records the result
+answer. Then the pass posts a new signed handoff for the same step and the same state `round` (the loop counter), whose state records the result
 `need_input` with the agent's result URL and keeps `last_push`, and whose text links the answer on the line after
 the accepted line (`Answer: <url>`, `answer_url` in the state). After that it removes the label. A label left on the
 issue when the accepted result isn't `need_input` is removed. The code is in `pass.ts`.
@@ -51,7 +62,7 @@ issue when the accepted result isn't `need_input` is removed. The code is in `pa
 the issue's pull request is open, the pass reads the checks on its head before it moves on. While they are pending it
 posts nothing (`checks_pending`); past `checks.max_wait` after the result comment it pauses the issue once
 (`checks_timeout`). Within 5 minutes of the result comment (a fixed grace period, as CI may not have registered its runs on a new head yet) "no checks" counts as pending; after that, no checks or passed checks change nothing. Failed checks send the work back: the pass posts a
-handoff for the step in `last_push`, with the result `checks_failed`, the same round, a `Checks failed on #<pr> at
+handoff for the step in `last_push`, with the result `checks_failed`, the same state `round`, a `Checks failed on #<pr> at
 commit <sha>.` line after the accepted line, and `checks_failures` in the state counting the failures in a row (any
 other handoff leaves it out). Beyond `checks.max_rounds` failures in a row, or with no `last_push`, the pass pauses the
 issue once instead. Person steps, built-in results and issues without an open pull request never read the checks.
@@ -67,7 +78,7 @@ removes the label. Every handoff the pass posts, for any reason, goes through on
 creates a label that doesn't exist yet. `centaur:paused`, `centaur:need-input` and `centaur:misses` are never step
 labels. If the latest accepted handoff is for step S and the issue lacks `centaur:S`, a person removed it and the
 issue is **parked**: the pass stops the issue's jobs, reports `nothing` / `parked` and does nothing else. Adding the
-start label again to a parked issue starts over: a handoff for the start step, round 1, with `previous` set to the
+start label again to a parked issue starts over: a handoff for the start step (the state's `round` is 1; the step line shows how often the step has started), with `previous` set to the
 latest handoff, after the same write-access check. A closed or paused issue comes first; the start and parking checks
 run after the chain check and before everything else. The code is in `entry.ts` and `pass.ts`.
 
@@ -230,7 +241,7 @@ a Secret that only it mounts, and it is the only pod with a service account toke
 Each run of an agent step has one **status comment**, so a person can see at a glance whether the agent is working, waiting or finished.
 
 - **Start.** Just before it starts Pi, the job's start program (not the model) posts the comment as the agent App: the
-  role, the step, the round and **In progress**. The orchestrator renders the text and passes it to the job in
+  role, the step, the round (the same number as in the step line of its handoff) and **In progress**. The orchestrator renders the text and passes it to the job in
   `CENTAUR_STATUS_REPOSITORY`, `CENTAUR_STATUS_ISSUE` and `CENTAUR_STATUS_BODY` (the placeholders `${STATUS_REPOSITORY}`,
   `${STATUS_ISSUE}` and `${STATUS_BODY}` of the job template, all optional; retrospective jobs leave them empty). If the
   post fails, the failure is logged and Pi starts anyway.

@@ -34,6 +34,16 @@ export interface HandoffInput {
   checks?: { pr: number; head: string };
   /** The step starts again after its job ended without a result; adds a line saying so. */
   restarted?: boolean;
+  /**
+   * How often `state.step` has started on the issue, this start included (see `startNumber`). Shown as "round n".
+   * Without it the line shows `state.round`, the loop counter.
+   */
+  startNumber?: number;
+}
+
+/** How often `step` has started on the issue: its handoffs among `earlier` (the sound chain before this handoff), plus this start. */
+export function startNumber(earlier: readonly { state: { step: string } }[], step: string): number {
+  return earlier.filter((h) => h.state.step === step).length + 1;
 }
 
 const STATE_LINE = /^<!-- centaur-state: (.*) -->$/;
@@ -69,7 +79,12 @@ export function writeHandoff(input: HandoffInput): string {
   }
   const out: string[] = [`🧭 Centaur · ${state.step}`, ""];
   if (state.result_url !== undefined) out.push(`Accepted: [/${state.result}](${state.result_url})`, "");
-  let start = `Step \`${state.step}\` starts (round ${state.round}): ${role.icon} ${role.title}`;
+  // A handoff without an accepted result has no "Accepted:" line to say why it starts.
+  if (state.result_url === undefined && input.restarted !== true) {
+    out.push(state.previous === undefined ? "The issue entered the workflow." : "A person started the issue again.", "");
+  }
+  const shown = input.startNumber !== undefined && Number.isSafeInteger(input.startNumber) && input.startNumber >= 1 ? input.startNumber : state.round;
+  let start = `Step \`${state.step}\` starts (round ${shown}): ${role.icon} ${role.title}`;
   if (role.kind === "human") {
     const people = input.people ?? [];
     if (people.length > 0) start += ` ${people.map((p) => `@${p}`).join(" ")}`;

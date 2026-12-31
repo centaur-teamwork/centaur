@@ -5,6 +5,7 @@ import { assessIssue, NOT_ACCEPTED_PREFIX, withAuthors } from "./assess.js";
 import type { AssessContext, IssueComment } from "./assess.js";
 import { isRateLimited } from "./github.js";
 import type { GitHubClient } from "./github.js";
+import { startNumber } from "./handoff.js";
 import type { HandoffState } from "./handoff.js";
 import { checkJobCode } from "./job-code.js";
 import type { PassContext, PassReport } from "./pass.js";
@@ -187,7 +188,7 @@ export async function syncStatus(client: GitHubClient, context: PassContext, iss
     const entry = chain.find((h) => h.commentId === id);
     const role = entry === undefined ? undefined : roleOf(entry.state);
     if (entry === undefined || role === undefined) return undefined;
-    return statusBody({ role, step: entry.state.step, round: entry.state.round, handoffId: id, state });
+    return statusBody({ role, step: entry.state.step, round: startNumber(chain.slice(0, chain.indexOf(entry)), entry.state.step), handoffId: id, state });
   };
 
   /** Runs one GitHub write; a failure is logged, a rate limit is thrown. */

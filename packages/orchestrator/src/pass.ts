@@ -4,7 +4,7 @@ import { durationMs } from "./duration.js";
 import { isRateLimited } from "./github.js";
 import type { GitHubClient, PullRequestInfo } from "./github.js";
 import { signHandoff } from "./handoff-signature.js";
-import { writeHandoff } from "./handoff.js";
+import { startNumber, writeHandoff } from "./handoff.js";
 import type { HandoffState } from "./handoff.js";
 import { readResultComment } from "./result-comment.js";
 import type { ExpectedResult } from "./result-comment.js";
@@ -151,6 +151,13 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
     ...r,
   });
 
+  /** The sound chain's handoffs before handoff `id` (all of them if it isn't in the chain yet). */
+  const earlierThan = (id: number): { state: HandoffState }[] => {
+    if (assessment.kind !== "handoff") return [];
+    const at = assessment.handoffs.findIndex((h) => h.commentId === id);
+    return at < 0 ? assessment.handoffs : assessment.handoffs.slice(0, at);
+  };
+
   /** If `state`'s step is an agent's, makes sure the job for handoff `handoffId` exists. */
   const ensureJob = async (handoffId: number, state: HandoffState): Promise<void> => {
     if (context.jobs === undefined) return;
@@ -169,7 +176,7 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
       round: state.round,
       handoffId,
       pullRequest: pr?.number,
-      statusBody: statusBody({ role, step: state.step, round: state.round, handoffId, state: { kind: "running" } }),
+      statusBody: statusBody({ role, step: state.step, round: startNumber(earlierThan(handoffId), state.step), handoffId, state: { kind: "running" } }),
     });
   };
 
@@ -213,7 +220,7 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
     const roleName = context.workflow.steps[state.step]!.role;
     if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
     const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
-    const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, ...extra });
+    const text = writeHandoff({ state, workflow: context.workflow, role: context.roles[roleName]!, people, startNumber: startNumber(earlierThan(0), state.step), ...extra });
     const label = stepLabel(state.step);
     if (label !== undefined && !info.labels.includes(label)) await client.addLabel(issue, label);
     const posted = await client.postComment(issue, signHandoff(context.key, context.repository, issue, text));

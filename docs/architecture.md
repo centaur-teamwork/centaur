@@ -30,7 +30,7 @@ The issue is Centaur's only record of where work stands, and that record is its 
 hands a step to a role. It has a header line (`🧭 Centaur · <step>`), the accepted result that led to it (with a
 link), the line `Step <step> starts (round <n>): <role>` with the people for a person's role, and, for a
 person's role, the results to choose from. It ends with a hidden state line, `<!-- centaur-state: {...} -->`,
-which records the step, its round, the result that led to it and the agent step that last pushed to the pull
+which records the step, its round (SCRATCH CONFLICT CHECK), the result that led to it and the agent step that last pushed to the pull
 request, and the comment ID of the handoff before it (`previous`; none on the first), and then the signature line.
 **Only handoffs posted by the orchestrator App count**; a correctly signed copy posted by anyone else, the agent
 App included, is just a comment. The orchestrator's handoffs form a **chain**: the first has no `previous` and each

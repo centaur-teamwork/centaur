@@ -42,6 +42,7 @@ is not stored). So a handoff can say `round 3` while its state line says `"round
 accepted result and get a short line instead: `The issue entered the workflow.` for the opening handoff and `A person
 started the issue again.` for a restart of a parked issue; a resume after a pause has the line about the job that ended.
 If the number isn't given, the line shows the state's `round`, as before.
+
 **Only handoffs posted by the orchestrator App count**; a correctly signed copy posted by anyone else, the agent
 App included, is just a comment. The orchestrator's handoffs form a **chain**: the first has no `previous` and each
 later one names the one before it. Centaur trusts the last handoff of an unbroken chain. If a handoff doesn't fit
@@ -77,7 +78,7 @@ removes the label. Every handoff the pass posts, for any reason, goes through on
 creates a label that doesn't exist yet. `centaur:paused`, `centaur:need-input` and `centaur:misses` are never step
 labels. If the latest accepted handoff is for step S and the issue lacks `centaur:S`, a person removed it and the
 issue is **parked**: the pass stops the issue's jobs, reports `nothing` / `parked` and does nothing else. Adding the
-start label again to a parked issue starts over: a handoff for the start step, round 1, with `previous` set to the
+start label again to a parked issue starts over: a handoff for the start step (the state's `round` is 1; the step line shows how often the step has started), with `previous` set to the
 latest handoff, after the same write-access check. A closed or paused issue comes first; the start and parking checks
 run after the chain check and before everything else. The code is in `entry.ts` and `pass.ts`.
 

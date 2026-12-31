@@ -279,6 +279,8 @@ describe("runPass", () => {
         step: "build", round: 1, result_url: "u11", result: "checks_failed", last_push: "build", head: B, previous: 10, checks_failures: 1,
       });
       expect(body).toContain("Accepted: [/checks_failed](u11)\nChecks failed on #5 at commit bbbbbbb.");
+      // the second start of `build`, while the state's loop round stays 1
+      expect(body).toContain("Step `build` starts (round 2):");
       expect(c.checks).toBe("failed");
     });
 
@@ -686,7 +688,8 @@ describe("runPass ending and stopping jobs", () => {
     expect(await runPass(c, withJobs(j), issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
     expect(c.comments).toHaveLength(2);
 
-    const c2 = fake([{ ...start, id: 10 }, endedNote(11, 10)]);
+    // state round 1, but this is the second start of `build`: the text shows 2, not the state's round
+    const c2 = fake([handoff(10, { step: "build", round: 1 }), endedNote(11, 10)]);
     const j2 = jobs({ state: "failed", reason: "should not be asked" });
     const r = await runPass(c2, withJobs(j2), issue);
     expect(r).toMatchObject({ outcome: "handoff", commentId: 1000 });
@@ -695,12 +698,13 @@ describe("runPass ending and stopping jobs", () => {
     expect(body).toContain("starts again with fresh limits");
     expect(body).toContain('"previous":10');
     expect(j2.statusFor).toEqual([]);
-    expect(j2.stops).toEqual([{ issue, step: "build", round: 2, handoffId: 1000 }]);
+    expect(body).toContain('"round":1');
+    expect(j2.stops).toEqual([{ issue, step: "build", round: 1, handoffId: 1000 }]);
     expect(j2.ensured).toEqual([1000]);
     // the new handoff has no note yet: the next pass looks at the new job
     const j3 = jobs({ state: "running" });
     expect(await runPass(c2, withJobs(j3), issue)).toMatchObject({ outcome: "nothing", job: "exists" });
-    expect(j3.statusFor).toEqual([{ issue, step: "build", round: 2, handoffId: 1000 }]);
+    expect(j3.statusFor).toEqual([{ issue, step: "build", round: 1, handoffId: 1000 }]);
   });
 
   test("while the note is there and the issue is paused, nothing starts and the jobs stop", async () => {
@@ -1060,6 +1064,17 @@ describe("entry, step labels and parking", () => {
     expect(stateOf(c)).toEqual({ step: "triage", round: 1, previous: 10 });
     expect(c.labels).toEqual(["centaur:triage"]);
     expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+  });
+
+  test("restart from parked: the text counts earlier starts of the step, the state's round is 1", async () => {
+    const c = fake([handoff(9, { step: "triage", round: 1 }), handoff(10, { step: "build", round: 2, previous: 9 }), agent(11, "Developer", "build", "/pr_ready", code(10))], "open", [], { alice: "write" });
+    c.labels = ["centaur:triage"];
+    c.events = [ev(5, "centaur:triage", "alice")];
+    expect(await runPass(c, { ...ctx, jobs: jobs() }, issue)).toMatchObject({ outcome: "handoff", commentId: 1000 });
+    const body = c.comments.at(-1)!.body;
+    expect(body).toContain("A person started the issue again.");
+    expect(body).toContain("Step `triage` starts (round 2):");
+    expect(stateOf(c)).toEqual({ step: "triage", round: 1, previous: 10 });
   });
 
   test("restart from parked by a reader is refused and the issue stays parked", async () => {

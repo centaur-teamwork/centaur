@@ -53,6 +53,7 @@ function fake(comments: GitHubComment[]) {
     async closeIssue(_i: number, r: string) { f.writes++; f.closed = r; },
     async findPullRequest(): Promise<PullRequestInfo | undefined> { return undefined; },
     async getChecks(): Promise<ChecksResult> { return "none"; },
+    async getMergeable() { return { mergeable: "clean" as const, head: "a".repeat(40) }; },
     async listOpenIssuesWithLabel(): Promise<number[]> { return []; },
     async listClosedIssuesSince() { return []; },
   };
@@ -115,7 +116,7 @@ describe("cli", () => {
     expect(JSON.parse(r.out[0]!)).toMatchObject({ outcome: "checks_timeout" });
     expect(builtIn(pending.labels)).toEqual(["centaur:paused"]);
 
-    const state: HandoffState = { step: "build", round: 1, result_url: "u1", result: "checks_failed", last_push: "build", head, checks_failures: 3 };
+    const state: HandoffState = { step: "build", round: 1, result_url: "u1", result: "checks_failed", last_push: "build", head, send_backs: 3 };
     const role = cfg.roles[cfg.workflow.steps["build"]!.role]!;
     const body = signHandoff(key, repo, issue, writeHandoff({ state, workflow: cfg.workflow, role, people: [] }));
     const comments = handoffComments();

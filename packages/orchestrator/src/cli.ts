@@ -328,6 +328,7 @@ function dryRun(client: GitHubClient, print: (line: string) => void): GitHubClie
     getPermission: (login) => client.getPermission(login),
     findPullRequest: (branch) => client.findPullRequest(branch),
     getChecks: (sha) => client.getChecks(sha),
+    getMergeable: (pr) => client.getMergeable(pr),
     listOpenIssuesWithLabel: (label) => client.listOpenIssuesWithLabel(label),
     listClosedIssuesSince: (since) => client.listClosedIssuesSince(since),
     async closeIssue(issue, reason) {

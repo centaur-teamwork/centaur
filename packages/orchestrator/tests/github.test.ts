@@ -330,3 +330,33 @@ describe("listClosedIssuesSince", () => {
     await expect(fake([]).client.listClosedIssuesSince(new Date("nope"))).rejects.toThrow();
   });
 });
+
+describe("getMergeable", () => {
+  const pull = (o: object) => ({ number: 7, head: { sha: SHA }, ...o });
+
+  test("maps mergeable to clean, conflicting or unknown", async () => {
+    const cases: Array<[object, string]> = [
+      [{ mergeable: true, mergeable_state: "clean" }, "clean"],
+      [{ mergeable: true, mergeable_state: "blocked" }, "clean"],
+      [{ mergeable: false, mergeable_state: "dirty" }, "conflicting"],
+      [{ mergeable: null, mergeable_state: "unknown" }, "unknown"],
+      [{ mergeable: true, mergeable_state: "unknown" }, "unknown"],
+      [{}, "unknown"],
+    ];
+    for (const [o, expected] of cases) {
+      const { calls, client } = fake([{ body: pull(o) }]);
+      expect(await client.getMergeable(7)).toEqual({ mergeable: expected, head: SHA });
+      expect(calls.map((c) => c.url)).toEqual([`${BASE}/pulls/7`]);
+    }
+  });
+
+  test("refuses a bad number or head, and an error status throws without the token", async () => {
+    const { calls, client } = fake([{ body: { mergeable: true, head: { sha: "xyz" } } }, { status: 500, body: { message: "no" } }]);
+    await expect(client.getMergeable(0)).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    await expect(client.getMergeable(7)).rejects.toThrow();
+    const err = await client.getMergeable(7).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GitHubError);
+    expect(String((err as Error).message)).not.toContain(TOKEN);
+  });
+});

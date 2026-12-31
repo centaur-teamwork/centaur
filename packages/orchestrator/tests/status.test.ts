@@ -55,6 +55,7 @@ function fake(initial: GitHubComment[], state: "open" | "closed" = "open", extra
     async closeIssue() { f.state = "closed"; },
     async findPullRequest() { return undefined; },
     async getChecks() { return "none" as const; },
+    async getMergeable() { return { mergeable: "clean" as const, head: "a".repeat(40) }; },
     async listOpenIssuesWithLabel(): Promise<number[]> { return []; },
     async listClosedIssuesSince() { return []; },
     async listIssueEvents() { return []; },

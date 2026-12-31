@@ -27,9 +27,9 @@ const firstText = () => writeHandoff({ state: first, workflow, role: role("produ
 
 describe("checks fields", () => {
   const head = "abcdef0123456789abcdef0123456789abcdef01";
-  const failed: HandoffState = { step: "build", round: 2, result_url: URL1, result: "checks_failed", last_push: "build", checks_failures: 2 };
+  const failed: HandoffState = { step: "build", round: 2, result_url: URL1, result: "checks_failed", last_push: "build", send_backs: 2 };
 
-  test("the Checks failed line follows the accepted line, and checks_failures round-trips", () => {
+  test("the Checks failed line follows the accepted line, and send_backs round-trips", () => {
     const t = writeHandoff({ state: failed, workflow, role: role("developer"), checks: { pr: 7, head } });
     const lines = t.split("\n");
     expect(lines[2]).toBe(`Accepted: [/checks_failed](${URL1})`);
@@ -37,14 +37,14 @@ describe("checks fields", () => {
     expect(readHandoffState(t, workflow)).toEqual(failed);
   });
 
-  test("no checks input: no line; checks_failures is left out when absent", () => {
+  test("no checks input: no line; send_backs is left out when absent", () => {
     expect(buildText()).not.toContain("Checks failed");
-    expect(buildText()).not.toContain("checks_failures");
+    expect(buildText()).not.toContain("send_backs");
   });
 
   test("bad values are refused", () => {
-    for (const checks_failures of [0, 1.5, -1]) {
-      expect(() => writeHandoff({ state: { ...failed, checks_failures }, workflow, role: role("developer") })).toThrow();
+    for (const send_backs of [0, 1.5, -1]) {
+      expect(() => writeHandoff({ state: { ...failed, send_backs }, workflow, role: role("developer") })).toThrow();
     }
     expect(() => writeHandoff({ state: failed, workflow, role: role("developer"), checks: { pr: 0, head } })).toThrow();
     expect(() => writeHandoff({ state: failed, workflow, role: role("developer"), checks: { pr: 7, head: "abc" } })).toThrow();
@@ -52,9 +52,9 @@ describe("checks fields", () => {
     expect(() => writeHandoff({ state: first, workflow, role: role("product-analyst"), checks: { pr: 7, head } })).toThrow();
   });
 
-  test("an invalid checks_failures in a state line is not read", () => {
+  test("an invalid send_backs in a state line is not read", () => {
     for (const bad of ["0", "1.5", '"2"']) {
-      const t = buildText().replace('"result":"design_approved"', `"result":"design_approved","checks_failures":${bad}`);
+      const t = buildText().replace('"result":"design_approved"', `"result":"design_approved","send_backs":${bad}`);
       expect(readHandoffState(t, workflow)).toBeUndefined();
     }
   });
@@ -203,5 +203,39 @@ describe("start number and reason line", () => {
     expect(t).toContain(`Accepted: [/merge_conflict](${URL1})`);
     expect(t).not.toContain("A person started");
     expect(t).not.toContain("entered the workflow");
+  });
+});
+
+describe("merge conflict and send_backs", () => {
+  const head = "abcdef0123456789abcdef0123456789abcdef01";
+  const conflict: HandoffState = { step: "build", round: 2, result_url: URL1, result: "merge_conflict", last_push: "build", head, send_backs: 1 };
+
+  test("the Merge conflict line follows the accepted line", () => {
+    const t = writeHandoff({ state: conflict, workflow, role: role("developer"), conflict: { pr: 7, head } });
+    const lines = t.split("\n");
+    expect(lines[2]).toBe(`Accepted: [/merge_conflict](${URL1})`);
+    expect(lines[3]).toBe("Merge conflict on #7 at commit abcdef0: it no longer merges cleanly with its base branch. Merge it in, resolve the conflict and push.");
+    expect(readHandoffState(t, workflow)).toEqual(conflict);
+  });
+
+  test("no conflict input: no line", () => {
+    expect(buildText()).not.toContain("Merge conflict");
+  });
+
+  test("bad conflict values are refused", () => {
+    const w = (conflict_: { pr: number; head: string }, state = conflict, checks?: { pr: number; head: string }) =>
+      writeHandoff({ state, workflow, role: role("developer"), conflict: conflict_, ...(checks ? { checks } : {}) });
+    expect(() => w({ pr: 0, head })).toThrow();
+    expect(() => w({ pr: 7, head: "abc" })).toThrow();
+    expect(() => w({ pr: 7, head }, first)).toThrow();
+    expect(() => w({ pr: 7, head }, conflict, { pr: 7, head })).toThrow();
+  });
+
+  test("the old key checks_failures is read as send_backs, and never written", () => {
+    const t = buildText().replace('"result":"design_approved"', '"result":"design_approved","checks_failures":2');
+    expect(readHandoffState(t, workflow)).toMatchObject({ send_backs: 2 });
+    const written = writeHandoff({ state: { ...build, send_backs: 2 }, workflow, role: role("developer") });
+    expect(written).toContain('"send_backs":2');
+    expect(written).not.toContain("checks_failures");
   });
 });

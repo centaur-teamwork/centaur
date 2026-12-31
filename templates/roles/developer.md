@@ -21,13 +21,18 @@ You build the agreed change as designed and keep the pull request ready for revi
    read the review comments on the pull request.
 2. **Set up the project** the way its README and CI do (for example `npm ci`), and run the tests once to know
    the starting point.
-3. **Build the change** on the issue's branch, and update the documents the design lists. For each requirement
+3. **Build the change** on the issue's branch. For each requirement
    that says "when X happens", list every code path that causes X (including ones the code itself triggers) and
    every failure of the step, and cover each with a test.
 4. **Run the checks CI runs:** the commands in `.github/workflows/`.
-5. **Open or update the pull request.** Its description closes the issue and says what changed and why; maps
-   each acceptance criterion to its test, or says why it can only be checked by hand; lists each check you
-   ran and its result; and names any difference from the design and the documents you updated.
+5. **Check your diff against the design.** Go through the documents the design says to change and the tests it
+   lists, one by one, and name the part of the diff that does each; add what is missing, or note why not, and
+   rerun the checks. Reread each new docs paragraph for formatting, and make sure each new or changed test
+   fails on the code without your change, unless it guards behaviour the change must keep.
+6. **Open or update the pull request.** Its description closes the issue and says what changed and why; maps
+   each acceptance criterion to its test, or says why it can only be checked by hand; maps each document and
+   test the design lists to the part of the diff that does it, or says why not, or that the design lists none;
+   lists each check you ran and its result; and names any other difference from the design.
 
 When sent back:
 - **Review findings:** fix each one, or reply to it on the pull request saying why not. The agent reviewer

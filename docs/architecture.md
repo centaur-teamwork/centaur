@@ -298,6 +298,9 @@ Each run of an agent step has one **status comment**, so a person can see at a g
     If the proxy can't be reached at the moment of the first edit, those figures stay "not available".
     The hidden line carries a signature (HMAC with the orchestrator's key, bound to the repository, issue and handoff). The agent can edit its
     own status comment, so a line without a valid signature is ignored: the proxy is asked instead, and model and effort fall back to the role's settings.
+    The signed payload also says whether the comment is final (`final`, set on every state except in progress), so a signed in-progress line
+    re-marked as `waiting` is not trusted. A `done` marker alone does not make a comment final either: an unsigned `done` comment is
+    rewritten with the proxy's figures when the pass stopped that handoff's job, and left as it is otherwise (old comments stay untouched).
   - Only numbers, the model name (letters, digits and `._:/-`), the effort level and the spend label go into the comment. Nothing of the
     prompt or of a job's output does.
 - **Missing comment.** If the pass stopped a job and the run has no status comment (the job couldn't post it, someone deleted it,

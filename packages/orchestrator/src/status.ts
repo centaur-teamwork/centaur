@@ -40,6 +40,8 @@ export interface RunFigures {
   effort?: string | undefined;
   durationMs?: number | undefined;
   usage?: JobUsage | undefined;
+  /** Read only: the line says its comment is final or waiting (inside the signature, so a replayed running line can't claim it). */
+  final?: boolean | undefined;
 }
 
 export interface StatusInput {
@@ -152,8 +154,9 @@ function figureLines(state: StatusState, run: RunFigures | undefined): string {
 const RUN_LINE = /^<!-- centaur-run: (\{.*\}) -->$/;
 
 /** The figures kept in a comment's hidden line: only the checked model and effort and numbers. */
-function runLine(run: RunFigures | undefined, handoffId: number, sign: RunSigner | undefined): string {
+function runLine(run: RunFigures | undefined, handoffId: number, sign: RunSigner | undefined, final: boolean): string {
   const out: Record<string, unknown> = {};
+  if (final) out["final"] = true;
   if (validModel(run?.model)) out["model"] = run.model;
   if (validEffort(run?.effort)) out["effort"] = run.effort;
   if (run?.durationMs !== undefined && Number.isFinite(run.durationMs) && run.durationMs >= 0) out["durationMs"] = Math.round(run.durationMs);
@@ -194,6 +197,7 @@ export function readRunFigures(body: string, verify?: { signer: RunSigner; hando
         ...(typeof o["effort"] === "string" && validEffort(o["effort"]) ? { effort: o["effort"] } : {}),
         ...(typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? { durationMs: ms } : {}),
         ...(usage !== undefined ? { usage } : {}),
+        ...(o["final"] === true ? { final: true } : {}),
       };
     } catch {
       return undefined;
@@ -207,7 +211,7 @@ const markerLine = (handoffId: number, state: StatusState): string =>
 
 /** The text of a status comment. The first line is the header, the second the status (never starting with `/`), the last the marker. */
 export function statusBody(input: StatusInput): string {
-  return `${input.role.icon} ${input.role.title} · ${input.step} · round ${input.round}\n\n${sentence(input.state)}\n\n${figureLines(input.state, input.run)}\n\n${runLine(input.run, input.handoffId, input.sign)}\n${markerLine(input.handoffId, input.state)}`;
+  return `${input.role.icon} ${input.role.title} · ${input.step} · round ${input.round}\n\n${sentence(input.state)}\n\n${figureLines(input.state, input.run)}\n\n${runLine(input.run, input.handoffId, input.sign, input.state.kind !== "running")}\n${markerLine(input.handoffId, input.state)}`;
 }
 
 const MARKER = /^<!-- centaur-status: ([1-9][0-9]{0,18}) (running|waiting|done) -->$/;
@@ -348,7 +352,7 @@ export async function syncStatus(client: GitHubClient, context: PassContext, iss
     const effort = kept?.effort ?? role.model.thinking;
     if (state.kind === "running") return { model, effort };
     // A waiting comment's figures were written after its job stopped, so they are final: keep them and ask nobody again.
-    if (existing?.marker === "waiting" && kept !== undefined) return { model, effort, durationMs: kept.durationMs, usage: kept.usage };
+    if (existing?.marker === "waiting" && kept?.final === true) return { model, effort, durationMs: kept.durationMs, usage: kept.usage };
     let usage: JobUsage | undefined;
     if (context.usage !== undefined && !(state.kind === "stopped" && state.why === "replaced")) {
       try {
@@ -385,8 +389,17 @@ export async function syncStatus(client: GitHubClient, context: PassContext, iss
     return m === undefined ? [] : [{ c, ...m }];
   });
 
+  // The agent can edit its status comment while it runs, so a `waiting` or `done` marker proves nothing by itself: only a comment whose
+  // signed figures line says it is final is left alone. An unproven `done` one is rewritten, but only for a handoff whose job this
+  // pass stopped (the evidence the missing-comment post needs too), so old comments stay as they are.
+  const stoppedNow = context.jobs !== undefined && (input.report.stopped ?? []).length > 0;
+  const wanted = [...new Set([...(input.acted !== undefined ? [input.acted] : []), latest])];
+  const verify = (id: number) => ({ signer: { key: context.key, repository: context.repository, issue }, handoffId: id });
+  const doneButUnproven = (s: { c: IssueComment; handoffId: number; state: string }): boolean =>
+    s.state === "done" && stoppedNow && wanted.includes(s.handoffId) && all.filter((o) => o.handoffId === s.handoffId).at(-1)!.c.id === s.c.id && readRunFigures(s.c.body, verify(s.handoffId))?.final !== true;
+
   // Edit each status comment that isn't final.
-  const open = all.filter((s) => s.state !== "done" && chain.some((h) => h.commentId === s.handoffId));
+  const open = all.filter((s) => (s.state !== "done" || doneButUnproven(s)) && chain.some((h) => h.commentId === s.handoffId));
   for (const s of open) {
     const newest = open.filter((o) => o.handoffId === s.handoffId).at(-1)!.c.id === s.c.id;
     let target = derive(s.handoffId, s.c.id);
@@ -399,8 +412,7 @@ export async function syncStatus(client: GitHubClient, context: PassContext, iss
 
   // A run that has no status comment (the job couldn't post it, it was deleted, or the run began before status comments): post it in its final state.
   // Only when this pass stopped a job: that is the evidence a run took place, and it keeps old, quiet issues free of new comments.
-  if (context.jobs === undefined || (input.report.stopped ?? []).length === 0) return;
-  const wanted = [...new Set([...(input.acted !== undefined ? [input.acted] : []), latest])];
+  if (!stoppedNow) return;
   for (const id of wanted) {
     const entry = chain.find((h) => h.commentId === id);
     if (entry === undefined || roleOf(entry.state) === undefined) continue;

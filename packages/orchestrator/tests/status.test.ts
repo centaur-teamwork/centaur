@@ -465,6 +465,36 @@ describe("run figures in the status comment", () => {
     expect(readRunFigures(signed, { ...sg, handoffId: 11 })).toBeUndefined();
   });
 
+  test("a signed running line re-marked as waiting is not final: the proxy is asked", async () => {
+    const replay = statusOf("build", 2, 10).replace("centaur-status: 10 running", "centaur-status: 10 waiting");
+    expect(replay).toContain("10 waiting");
+    const c = fake([handoff(10, build), { ...status(11, "build", 2, 10), body: replay }, timed(result(12, "build", "pr_ready", 10))]);
+    const asked: string[] = [];
+    await runPass(c, withUsage(jobs(), { read: async (id) => (asked.push(id), usage({ turns: 37 })) }), issue);
+    expect(asked).toHaveLength(1);
+    expect(bodyOf(c, 11)).toContain("37 turns");
+  });
+
+  test("a done comment the agent wrote is rewritten when this pass stopped the job, but a signed final one is left alone", async () => {
+    const forged = statusOf("build", 2, 10).replace("⏳ **In progress**", "✅ **Result accepted:** 1 turn · $0.01 charged").replace("centaur-status: 10 running", "centaur-status: 10 done");
+    const c = fake([handoff(10, build), { ...status(11, "build", 2, 10), body: forged }, timed(result(12, "build", "pr_ready", 10))]);
+    const asked: string[] = [];
+    await runPass(c, withUsage(jobs(), { read: async (id) => (asked.push(id), usage({ turns: 37 })) }), issue);
+    expect(asked).toHaveLength(1);
+    expect(bodyOf(c, 11)).toContain("37 turns");
+    expect(bodyOf(c, 11)).not.toContain("$0.01 charged");
+    // the rewritten comment is signed and final: a later pass leaves it
+    const before = bodyOf(c, 11);
+    await runPass(c, withUsage(jobs(), { read: async (id) => (asked.push(id), usage({ turns: 99 })) }), issue);
+    expect(bodyOf(c, 11)).toBe(before);
+    // an unsigned done comment of a pass that stopped no job is left as it is (old comments stay untouched)
+    const old = fake([handoff(10, build), { ...status(11, "build", 2, 10), body: forged }, timed(result(12, "build", "pr_ready", 10))]);
+    const j = jobs();
+    j.stopJobs = async () => [];
+    await runPass(old, withUsage(j, { read: async () => usage({ turns: 37 }) }), issue);
+    expect(bodyOf(old, 11)).toBe(forged);
+  });
+
   test("model and effort come from the comment's hidden line, not from today's role settings", async () => {
     const dev = roles["developer"] as AgentRole;
     const old = statusBody({ role: dev, step: "build", round: 2, handoffId: 10, state: { kind: "running" }, run: { model: "older-model", effort: "low" }, sign: { key, repository: repo, issue } });
@@ -479,7 +509,7 @@ describe("run figures in the status comment", () => {
     expect(body).not.toContain("secret");
     expect(body.match(/<!--/g)).toHaveLength(2);
     const hidden = body.split("\n").find((l) => l.startsWith("<!-- centaur-run:"))!;
-    expect(Object.keys(JSON.parse(hidden.slice(17, -4)))).toEqual(["durationMs", "usage"]);
+    expect(Object.keys(JSON.parse(hidden.slice(17, -4)))).toEqual(["final", "durationMs", "usage"]);
   });
 
   test("a replaced comment gets no proxy figures (the newer run owns the job's record)", async () => {

@@ -89,12 +89,19 @@ describe("the status comment", () => {
     expect(j.bodies[0]).toMatch(/^🤖 Reviewer · agent_review · round 1\n\n⏳ \*\*In progress\*\*\n\n<!-- centaur-status: 1000 running -->$/);
   });
 
+  test("the header counts how often the step has started, like its handoff", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 1 }), result(11, "build", "pr_ready", 10), handoff(12, { step: "build", round: 1, previous: 10 })]);
+    await runPass(c, context(j), issue);
+    expect(j.bodies).toEqual([statusOf("build", 2, 12)]);
+  });
+
   test("AC-2: an accepted result edits the same comment, once, and no second one appears", async () => {
     const j = jobs();
     const c = fake([handoff(10, build), status(11, "build", 2, 10), result(12, "build", "pr_ready", 10)]);
     await runPass(c, context(j), issue);
     expect(c.edits).toEqual([11]);
-    expect(c.comments.find((x) => x.id === 11)!.body).toBe(statusOf("build", 2, 10, { kind: "accepted", name: "pr_ready", url: "u12" }));
+    expect(c.comments.find((x) => x.id === 11)!.body).toBe(statusOf("build", 1, 10, { kind: "accepted", name: "pr_ready", url: "u12" }));
     expect(c.comments.find((x) => x.id === 11)!.body).toContain("**Result accepted:** [`/pr_ready`](u12)");
     expect(statusComments(c)).toHaveLength(1);
     await runPass(c, context(j), issue);
@@ -197,7 +204,7 @@ describe("the status comment", () => {
     const posted = statusComments(c);
     expect(posted).toHaveLength(1);
     expect(posted[0]!.author).toBe(ORCH);
-    expect(posted[0]!.body).toBe(statusOf("build", 2, 10, { kind: "accepted", name: "pr_ready", url: "u11" }));
+    expect(posted[0]!.body).toBe(statusOf("build", 1, 10, { kind: "accepted", name: "pr_ready", url: "u11" }));
     await runPass(c, context(jobs()), issue);
     expect(statusComments(c)).toHaveLength(1);
   });

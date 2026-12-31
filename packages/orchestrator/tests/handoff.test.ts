@@ -6,6 +6,7 @@ import {
   readHandoffState,
   readSignedHandoff,
   signHandoff,
+  startNumber,
   writeHandoff,
 } from "../src/index.js";
 import type { HandoffState } from "../src/index.js";
@@ -157,5 +158,50 @@ describe("previous", () => {
 
   test("writing a bad previous throws", () => {
     expect(() => writeHandoff({ state: { ...build, previous: 0 }, workflow, role: role("developer") })).toThrow();
+  });
+});
+
+describe("start number and reason line", () => {
+  const body = (text: string) => text.split("\n");
+
+  test("startNumber counts the step's earlier handoffs, whoever sent the work back; empty chain gives 1", () => {
+    const chain = [{ state: { step: "triage" } }, { state: { step: "requirements_review" } }, { state: { step: "triage" } }];
+    expect(startNumber([], "triage")).toBe(1);
+    expect(startNumber(chain, "triage")).toBe(3);
+    expect(startNumber(chain, "requirements_review")).toBe(2);
+    expect(startNumber(chain, "build")).toBe(1);
+  });
+
+  test("the number replaces the loop counter in the line; the state keeps its round", () => {
+    const s: HandoffState = { step: "build", round: 1, result_url: URL1, result: "changes_requested", previous: 5 };
+    const t = writeHandoff({ state: s, workflow, role: role("developer"), startNumber: 4 });
+    expect(t).toContain("Step `build` starts (round 4):");
+    expect(t).toContain('"round":1');
+    expect(readHandoffState(t, workflow)).toEqual(s);
+  });
+
+  test("without a usable number the old line shows state.round (fallback)", () => {
+    const s: HandoffState = { step: "build", round: 3, result_url: URL1, result: "changes_requested" };
+    for (const n of [undefined, 0, 1.5, Number.NaN]) {
+      expect(writeHandoff({ state: s, workflow, role: role("developer"), ...(n === undefined ? {} : { startNumber: n }) })).toContain("Step `build` starts (round 3):");
+    }
+  });
+
+  test("no accepted result: first start and restart get a short reason; a resume gets only its own line", () => {
+    const p = role("product-analyst");
+    expect(body(writeHandoff({ state: first, workflow, role: p }))).toContain("The issue entered the workflow.");
+    const again = writeHandoff({ state: { ...first, previous: 9 }, workflow, role: p, startNumber: 2 });
+    expect(again).toContain("A person started the issue again.");
+    expect(again).not.toContain("entered the workflow");
+    const resumed = writeHandoff({ state: { ...first, previous: 9 }, workflow, role: p, restarted: true });
+    expect(resumed).not.toContain("A person started");
+    expect(resumed).toContain("The job ended without a result.");
+  });
+
+  test("an accepted result is the reason: no extra line; merge_conflict is accepted as a result name", () => {
+    const t = writeHandoff({ state: { step: "build", round: 1, result_url: URL1, result: "merge_conflict", previous: 5 }, workflow, role: role("developer"), startNumber: 2 });
+    expect(t).toContain(`Accepted: [/merge_conflict](${URL1})`);
+    expect(t).not.toContain("A person started");
+    expect(t).not.toContain("entered the workflow");
   });
 });

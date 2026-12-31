@@ -905,6 +905,33 @@ describe("entry, step labels and parking", () => {
     expect(c.comments).toHaveLength(1);
   });
 
+  test("the #101 case: three starts of triage read round 1, 2, 3, each with its own reason", async () => {
+    const c = fake([], "open", ["centaur:triage"], { alice: "write" });
+    c.events = [ev(1, "centaur:triage", "alice")];
+    await runPass(c, ctx, issue); // 1000: entered the workflow
+    c.comments.push(agent(2001, "Product analyst", "triage", "/need_input", code(1000)), human(2002, "alice", "Use option 2."));
+    await runPass(c, ctx, issue); // 1000+: answer
+    const answered = c.comments.at(-1)!;
+    c.comments.push(agent(2003, "Product analyst", "triage", "/analysis_ready", code(answered.id)));
+    await runPass(c, ctx, issue); // requirements_review
+    const review = c.comments.at(-1)!;
+    c.comments.push(human(2004, "alice", "/revise_analysis\nmore"));
+    await runPass(c, ctx, issue); // triage again
+    const triage = c.comments.filter((x) => x.body.includes("🧭 Centaur · triage"));
+    expect(triage).toHaveLength(3);
+    const [a, b, d] = triage.map((x) => x.body);
+    expect(a).toContain("The issue entered the workflow.");
+    expect(a).toContain("Step `triage` starts (round 1):");
+    expect(b).toContain("Accepted: [/need_input](u2001)\nAnswer: u2002\n");
+    expect(b).toContain("Step `triage` starts (round 2):");
+    expect(b).not.toContain("entered the workflow");
+    expect(d).toContain("Accepted: [/revise_analysis](u2004)");
+    expect(d).toContain("Step `triage` starts (round 3):");
+    expect(review.body).toContain("Step `requirements_review` starts (round 1):");
+    // the signed state keeps the loop counter
+    expect(stateOf(c).round).toBe(1);
+  });
+
   test("the latest labeled event decides who started it; admin and maintain count", async () => {
     for (const permission of ["admin", "maintain"]) {
       const c = fake([], "open", ["centaur:triage"], { alice: permission, bob: "read" });

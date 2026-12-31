@@ -1,4 +1,5 @@
-# The orchestrator accepts no connections. It reaches DNS, GitHub (443 outside private ranges) and the Kubernetes API.
+# The orchestrator accepts no connections. It reaches DNS, GitHub (443 outside private ranges), the Kubernetes API and
+# the AI proxy (8080, to read each job's usage for the status comment).
 # Policies add up with default-deny-all (see namespace/network-policies.yaml).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -26,6 +27,12 @@ spec:
             except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
       ports:
         - { protocol: TCP, port: 443 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: centaur-ai-proxy
+      ports:
+        - { protocol: TCP, port: 8080 }
     # The Kubernetes API server. The service IP is private, so it needs its own rule, on the API server's real address.
     # CHANGE ME: both the address and the port, for your cluster. Find them with:
     #   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[0].endpoints[0].addresses[0]}:{.items[0].ports[0].port}'

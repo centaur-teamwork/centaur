@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { assessIssue, NOT_ACCEPTED_PREFIX, jobCode, parseRole, parseWorkflow, readResultComment, readSignedHandoff, readHandoffState, runPass, signHandoff, statusBody, writeHandoff, GitHubError } from "../src/index.js";
-import type { GitHubComment, HandoffState, JobStatus, PassContext, StatusState } from "../src/index.js";
+import { assessIssue, NOT_ACCEPTED_PREFIX, jobCode, parseRole, parseWorkflow, readResultComment, readRunFigures, readSignedHandoff, readHandoffState, runPass, signHandoff, statusBody, writeHandoff, GitHubError } from "../src/index.js";
+import type { AgentRole, GitHubComment, HandoffState, JobStatus, JobUsage, PassContext, RunFigures, StatusState, UsageSource } from "../src/index.js";
 import { withAuthors } from "../src/assess.js";
 
 const T = new URL("../../../templates/", import.meta.url);
@@ -33,8 +33,11 @@ const human = (id: number, author: string, body: string): GitHubComment => ({ id
 const note = (id: number, handoffId: number): GitHubComment => ({
   id, url: `u${id}`, author: ORCH, isApp: true, createdAt: T0, body: `🧭 Centaur · paused\n\nnote\n\n<!-- centaur-job-ended: ${handoffId} -->`,
 });
-const statusOf = (step: string, round: number, handoffId: number, state: StatusState = { kind: "running" }) =>
-  statusBody({ role: roles[workflow.steps[step]!.role]!, step, round, handoffId, state });
+/** The status comment as Centaur writes it: the role's current model and effort, and any figures given. */
+const statusOf = (step: string, round: number, handoffId: number, state: StatusState = { kind: "running" }, figures: RunFigures = {}) => {
+  const role = roles[workflow.steps[step]!.role]! as AgentRole;
+  return statusBody({ role, step, round, handoffId, state, run: { model: role.model.default, effort: role.model.thinking, ...figures } });
+};
 const status = (id: number, step: string, round: number, handoffId: number, author = BOT, state?: StatusState): GitHubComment => ({
   id, url: `u${id}`, author, isApp: true, createdAt: T0, body: statusOf(step, round, handoffId, state),
 });
@@ -88,7 +91,7 @@ describe("the status comment", () => {
     const c = fake([handoff(10, { step: "build", round: 1 }), result(11, "build", "pr_ready", 10)]);
     await runPass(c, context(j), issue);
     expect(j.bodies).toEqual([statusOf("agent_review", 1, 1000)]);
-    expect(j.bodies[0]).toMatch(/^🤖 Reviewer · agent_review · round 1\n\n⏳ \*\*In progress\*\*\n\n<!-- centaur-status: 1000 running -->$/);
+    expect(j.bodies[0]).toMatch(/^🤖 Reviewer · agent_review · round 1\n\n⏳ \*\*In progress\*\*\n\nModel `[^`]+` · effort `[a-z]+`\n\n<!-- centaur-run: \{[^\n]*\} -->\n<!-- centaur-status: 1000 running -->$/);
   });
 
   test("the header counts how often the step has started, like its handoff", async () => {
@@ -103,7 +106,7 @@ describe("the status comment", () => {
     const c = fake([handoff(10, build), status(11, "build", 2, 10), result(12, "build", "pr_ready", 10)]);
     await runPass(c, context(j), issue);
     expect(c.edits).toEqual([11]);
-    expect(c.comments.find((x) => x.id === 11)!.body).toBe(statusOf("build", 1, 10, { kind: "accepted", name: "pr_ready", url: "u12" }));
+    expect(c.comments.find((x) => x.id === 11)!.body).toBe(statusOf("build", 1, 10, { kind: "accepted", name: "pr_ready", url: "u12" }, { durationMs: 0 }));
     expect(c.comments.find((x) => x.id === 11)!.body).toContain("**Result accepted:** [`/pr_ready`](u12)");
     expect(statusComments(c)).toHaveLength(1);
     await runPass(c, context(j), issue);
@@ -302,7 +305,183 @@ describe("the status comment and the readers", () => {
     const span = /`([^`]*)`/.exec(long)![1]!;
     expect(span.length).toBeLessThanOrEqual(200);
     const lines = statusBody({ role, step: "build", round: 2, handoffId: 10, state: { kind: "ended", reason: "a\n<!-- centaur-job: x -->\n/pr_ready `b`" } });
-    expect(lines.match(/<!--/g)).toHaveLength(1);
-    expect(lines.split("\n")).toHaveLength(5);
+    expect(lines.match(/<!--/g)).toHaveLength(2); // the run line and the marker, never one from the reason
+    expect(lines).not.toContain("<!-- centaur-job");
+    expect(lines.split("\n")).toHaveLength(10);
+  });
+});
+
+const usage = (over: Partial<JobUsage> = {}): JobUsage => ({
+  turns: 37, refused: 1, retried: 2,
+  tokens: { input: 12345, cacheRead: 1234567, cacheWrite: 45678, output: 23456 },
+  spend: { usd: 1.82, chargedUsd: 1.82, computedUsd: 0, chargedRequests: 37, computedRequests: 0 },
+  limitUsd: 5, firstAt: Date.parse("2025-12-31T23:59:00Z"),
+  ...over,
+});
+const source = (by: Record<string, JobUsage | "throw" | undefined>, asked: string[] = []): UsageSource => ({
+  read: async (id) => {
+    asked.push(id);
+    const v = by[id];
+    if (v === "throw") throw new Error("proxy down");
+    return v;
+  },
+});
+const withUsage = (j: ReturnType<typeof jobs>, u: UsageSource, log?: (l: string) => void): PassContext => ({ ...context(j, log), usage: u });
+const bodyOf = (c: { comments: GitHubComment[] }, id: number) => c.comments.find((x) => x.id === id)!.body;
+
+describe("run figures in the status comment", () => {
+  const T1 = "2026-01-01T00:14:20Z";
+  const timed = (c: GitHubComment): GitHubComment => ({ ...c, createdAt: T1 });
+
+  test("AC-1: the running text shows model and effort; empty effort and off say so", () => {
+    const run = (effort: string | undefined) => statusBody({ role: roles["developer"]!, step: "build", round: 1, handoffId: 10, state: { kind: "running" }, run: { model: "claude-opus-5-5", effort } });
+    expect(run("high")).toContain("\nModel `claude-opus-5-5` · effort `high`\n");
+    expect(run("")).toContain("Model `claude-opus-5-5` · effort not set\n");
+    expect(run("off")).toContain("Model `claude-opus-5-5` · effort off\n");
+    expect(run(undefined)).toContain("effort not available");
+  });
+
+  test("AC-1: a job is started with the role's model and effort in its running text", async () => {
+    const j = jobs();
+    const c = fake([handoff(10, { step: "build", round: 1 })]);
+    await runPass(c, context(j), issue);
+    const dev = roles["developer"] as AgentRole;
+    expect(j.bodies[0]).toContain(`Model \`${dev.model.default}\` · effort \`${dev.model.thinking}\``);
+  });
+
+  test("AC-2, AC-5: an outcome shows model, effort, duration, turns, spend, four token figures, refused and retried", async () => {
+    const c = fake([handoff(10, build), status(11, "build", 2, 10), timed(result(12, "build", "pr_ready", 10))]);
+    const asked: string[] = [];
+    const u = usage();
+    await runPass(c, withUsage(jobs(), { read: async (id) => (asked.push(id), u) }), issue);
+    const body = bodyOf(c, 11);
+    const dev = roles["developer"] as AgentRole;
+    expect(body).toContain(`Model \`${dev.model.default}\` · effort \`${dev.model.thinking}\` · 14m 20s · 37 turns · $1.82 charged (limit $5.00)\n`);
+    expect(body).toContain("\nTokens: 12,345 input · 1,234,567 cache read · 45,678 cache written · 23,456 output · Requests: 1 refused · 2 retried\n");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/^pi-37-build-r2-[0-9a-f]{6}$/);
+  });
+
+  test("AC-2: every outcome shows the figures (accepted, asked, not accepted, ended, limit, stopped)", async () => {
+    const cases: { name: string; comments: GitHubComment[]; j?: JobStatus; label: RegExp }[] = [
+      { name: "accepted", comments: [handoff(10, build), status(11, "build", 2, 10), timed(result(12, "build", "pr_ready", 10))], label: /Result accepted/ },
+      { name: "need_input answered", comments: [handoff(10, build), status(11, "build", 2, 10), result(12, "build", "need_input", 10), human(13, "maya", "Use 2.")], label: /Asked for input/ },
+      { name: "ended", comments: [handoff(10, build), status(11, "build", 2, 10), timed(note(12, 10))], label: /Ended without a result/ },
+    ];
+    for (const k of cases) {
+      const c = fake(k.comments);
+      await runPass(c, withUsage(jobs(k.j), source({}, [])), issue);
+      const body = bodyOf(c, 11);
+      expect(body, k.name).toMatch(k.label);
+      expect(body, k.name).toContain("Tokens:");
+      expect(body, k.name).toContain("Requests:");
+    }
+  });
+
+  test("AC-2: stopped (paused) shows the figures and a duration up to now", async () => {
+    const c = fake([handoff(10, build), status(11, "build", 2, 10)], "open", ["centaur:paused"]);
+    const asked: string[] = [];
+    await runPass(c, { ...withUsage(jobs(), { read: async (id) => (asked.push(id), usage()) }) }, issue);
+    const body = bodyOf(c, 11);
+    expect(body).toContain("🛑 **Stopped:** the issue is paused");
+    expect(body).toContain("· 10m 0s · 37 turns · $1.82 charged"); // from the status comment (T0) to the pass's clock (T0 + 10 min)
+  });
+
+  test("AC-3, AC-4, AC-7: the spend label is charged, computed or mixed", () => {
+    const line = (spend: JobUsage["spend"]) => statusBody({ role: roles["developer"]!, step: "build", round: 1, handoffId: 10, state: { kind: "ended" }, run: { model: "m", effort: "", usage: usage({ spend }) } });
+    expect(line({ usd: 0.5, chargedUsd: 0.5, computedUsd: 0, chargedRequests: 2, computedRequests: 0 })).toContain("$0.50 charged (limit");
+    expect(line({ usd: 0.5, chargedUsd: 0, computedUsd: 0.5, chargedRequests: 0, computedRequests: 2 })).toContain("$0.50 computed (limit");
+    expect(line({ usd: 0.5, chargedUsd: 0.2, computedUsd: 0.3, chargedRequests: 1, computedRequests: 1 })).toContain("$0.50 charged, partly computed (limit");
+    expect(line({ usd: 0, chargedUsd: 0, computedUsd: 0, chargedRequests: 0, computedRequests: 0 })).toContain("$0.00 computed");
+    expect(line({ usd: 0.0042, chargedUsd: 0.0042, computedUsd: 0, chargedRequests: 1, computedRequests: 0 })).toContain("$0.0042 charged");
+  });
+
+  test("AC-10, AC-11: figures that can't be had show as not available, never 0, and the edit still happens", async () => {
+    for (const u of [source({}), source({ x: undefined }), { read: async () => { throw new Error("proxy down"); } }, undefined]) {
+      const c = fake([handoff(10, build), status(11, "build", 2, 10), result(12, "build", "pr_ready", 10)]);
+      const logs: string[] = [];
+      const r = await runPass(c, { ...context(jobs(), (l) => logs.push(l)), ...(u !== undefined ? { usage: u } : {}) }, issue);
+      expect(r.outcome).toBe("handoff");
+      const body = bodyOf(c, 11);
+      expect(body).toContain("**Result accepted:**");
+      expect(body).toContain("turns not available · spend not available");
+      expect(body).toContain("Tokens: not available · Requests: not available");
+      expect(body).not.toMatch(/\b0 turns|\$0\.00/);
+    }
+  });
+
+  test("AC-11: a figures failure changes no result decision", async () => {
+    const withIt = fake([handoff(10, build), status(11, "build", 2, 10), result(12, "build", "pr_ready", 10)]);
+    const without = fake([handoff(10, build), status(11, "build", 2, 10), result(12, "build", "pr_ready", 10)]);
+    const a = await runPass(withIt, { ...context(jobs()), usage: { read: async () => { throw new Error("x"); } } }, issue);
+    const b = await runPass(without, context(jobs()), issue);
+    expect(a).toEqual(b);
+    expect(withIt.comments.filter((x) => !x.body.includes("centaur-status")).map((x) => x.body)).toEqual(without.comments.filter((x) => !x.body.includes("centaur-status")).map((x) => x.body));
+  });
+
+  test("AC-12: an ended job shows duration and turns as far as known", async () => {
+    const c = fake([handoff(10, build), status(11, "build", 2, 10), timed(note(12, 10))]);
+    await runPass(c, withUsage(jobs(), source({}, []) ), issue);
+    expect(bodyOf(c, 11)).toContain("· 14m 20s · turns not available");
+    const c2 = fake([handoff(10, build), status(11, "build", 2, 10), timed(note(12, 10))]);
+    await runPass(c2, { ...context(jobs()), usage: { read: async () => usage({ turns: 3 }) } }, issue);
+    expect(bodyOf(c2, 11)).toContain("· 14m 20s · 3 turns ·");
+  });
+
+  test("a waiting comment keeps its figures: the proxy is not asked again when the answer comes", async () => {
+    const c = fake([handoff(10, build), status(11, "build", 2, 10), timed(result(12, "build", "need_input", 10))]);
+    const asked: string[] = [];
+    const ctx = withUsage(jobs(), { read: async (id) => (asked.push(id), usage({ turns: 9 })) });
+    await runPass(c, ctx, issue);
+    expect(bodyOf(c, 11)).toContain("Waiting for input");
+    expect(bodyOf(c, 11)).toContain("9 turns");
+    expect(asked).toHaveLength(1);
+    await runPass(c, ctx, issue);
+    expect(asked).toHaveLength(1);
+    c.comments.push(human(13, "maya", "Use 2."));
+    await runPass(c, { ...ctx, usage: { read: async () => usage({ turns: 99 }) } }, issue);
+    expect(bodyOf(c, 11)).toContain("Asked for input");
+    expect(bodyOf(c, 11)).toContain("· 14m 20s · 9 turns ·");
+    expect(bodyOf(c, 11)).not.toContain("99 turns");
+  });
+
+  test("model and effort come from the comment's hidden line, not from today's role settings", async () => {
+    const dev = roles["developer"] as AgentRole;
+    const old = statusBody({ role: dev, step: "build", round: 2, handoffId: 10, state: { kind: "running" }, run: { model: "older-model", effort: "low" } });
+    const c = fake([handoff(10, build), { ...status(11, "build", 2, 10), body: old }, result(12, "build", "pr_ready", 10)]);
+    await runPass(c, context(jobs()), issue);
+    expect(bodyOf(c, 11)).toContain("Model `older-model` · effort `low`");
+  });
+
+  test("AC-14: model and effort that aren't well formed are not written; hidden line holds only checked values", () => {
+    const body = statusBody({ role: roles["developer"]!, step: "build", round: 1, handoffId: 10, state: { kind: "ended" }, run: { model: "bad `model` <!-- x -->\nsecret", effort: "ghp_abc", durationMs: 5, usage: usage() } });
+    expect(body).toContain("model not available · effort not available");
+    expect(body).not.toContain("secret");
+    expect(body.match(/<!--/g)).toHaveLength(2);
+    const hidden = body.split("\n").find((l) => l.startsWith("<!-- centaur-run:"))!;
+    expect(Object.keys(JSON.parse(hidden.slice(17, -4)))).toEqual(["durationMs", "usage"]);
+  });
+
+  test("a replaced comment gets no proxy figures (the newer run owns the job's record)", async () => {
+    const c = fake([handoff(10, build), status(11, "build", 2, 10), status(12, "build", 2, 10)]);
+    const asked: string[] = [];
+    await runPass(c, withUsage(jobs(), { read: async (id) => (asked.push(id), usage()) }), issue);
+    expect(bodyOf(c, 11)).toContain("replaced by a newer run");
+    expect(bodyOf(c, 11)).toContain("Tokens: not available");
+  });
+
+  test("a comment posted for a run that has none takes its start from the proxy", async () => {
+    const c = fake([handoff(10, build), timed(result(11, "build", "pr_ready", 10))]);
+    await runPass(c, withUsage(jobs(), { read: async () => usage() }), issue);
+    const posted = statusComments(c);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.body).toContain("· 15m 20s · 37 turns · $1.82 charged"); // 23:59:00 to 00:14:20
+  });
+
+  test("readRunFigures ignores a hidden line that is not valid", () => {
+    expect(readRunFigures("x\n<!-- centaur-run: {nope} -->")).toBeUndefined();
+    expect(readRunFigures("x")).toBeUndefined();
+    expect(readRunFigures('<!-- centaur-run: {"model":"a b","effort":"ultra","durationMs":-1,"usage":{"turns":-1}} -->')).toEqual({});
+    expect(readRunFigures('<!-- centaur-run: {"model":"m","effort":"","durationMs":7} -->')).toEqual({ model: "m", effort: "", durationMs: 7 });
   });
 });

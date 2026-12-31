@@ -237,6 +237,22 @@ describe("cli: starting jobs", () => {
     expect(h.ensured).toHaveLength(1);
   });
 
+  test("CENTAUR_AI_PROXY_URL needs the job key secret file, and says so", async () => {
+    const h = harness();
+    const c = fake(handoffComments());
+    const r = await go(c, { CENTAUR_AI_PROXY_URL: "http://centaur-ai-proxy:8080" }, h);
+    expect(r.code).toBe(1);
+    expect(r.err.join("\n")).toContain("CENTAUR_JOB_KEY_SECRET_FILE is required when CENTAUR_AI_PROXY_URL is set.");
+    expect(c.writes).toBe(0);
+  });
+
+  test("with CENTAUR_AI_PROXY_URL and the secret file the pass runs, and the secret is never printed", async () => {
+    const h = harness();
+    const r = await go(fake(handoffComments()), { CENTAUR_AI_PROXY_URL: "http://centaur-ai-proxy:8080", CENTAUR_JOB_KEY_SECRET_FILE: "/jks" }, h);
+    expect(r.code).toBe(0);
+    expect(r.out.join("\n") + r.err.join("\n")).not.toContain(JOB_SECRET);
+  });
+
   test("CENTAUR_NAMESPACE and CENTAUR_KUBE_API are passed on", async () => {
     const h = harness();
     await go(fake(handoffComments()), { ...jobEnv, CENTAUR_NAMESPACE: "team", CENTAUR_KUBE_API: "http://127.0.0.1:8001" }, h);

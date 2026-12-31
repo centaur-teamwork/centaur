@@ -3,7 +3,7 @@ import type http from "node:http";
 import { afterEach, describe, expect, test } from "vitest";
 import { loadConfig, type Config } from "../src/config.js";
 import { createProxy } from "../src/server.js";
-import { jobKey } from "../src/job-key.js";
+import { jobKey, usageKey } from "../src/job-key.js";
 
 const KEY = "sk-upstream-SECRET";
 const SECRET = "0123456789abcdef".repeat(4);
@@ -420,13 +420,13 @@ describe("usage", () => {
   const lastLog = (logs: string[]) => JSON.parse(logs[logs.length - 1]!);
   const settle = async (logs: string[], n: number) => expect.poll(() => logs.length).toBe(n);
 
-  test("JSON response sums input, cache creation and cache read", async () => {
+  test("JSON response keeps input, cache creation and cache read apart", async () => {
     const { base, logs } = await start({}, () =>
       json({ usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 20, output_tokens: 7 } }),
     );
     await (await post(base, "/v1/messages", msg())).text();
     await settle(logs, 1);
-    expect(lastLog(logs)).toMatchObject({ inputTokens: 35, outputTokens: 7, hourlyTokens: 42, jobRequests: 1 });
+    expect(lastLog(logs)).toMatchObject({ inputTokens: 10, cacheReadTokens: 20, cacheWriteTokens: 5, outputTokens: 7, hourlyTokens: 42, jobRequests: 1 });
   });
 
   test("SSE: input from message_start, output from last event", async () => {
@@ -453,7 +453,7 @@ describe("usage", () => {
     );
     await (await post(base, "/v1/messages", msg({ stream: true }))).text();
     await settle(logs, 1);
-    expect(lastLog(logs)).toMatchObject({ inputTokens: 500, outputTokens: 50, hourlyTokens: 550 });
+    expect(lastLog(logs)).toMatchObject({ inputTokens: 300, cacheReadTokens: 200, outputTokens: 50, hourlyTokens: 550 });
   });
 
   test("SSE events split across chunks are parsed", async () => {
@@ -549,15 +549,15 @@ describe("spend limit", () => {
     expect((await post(base, "/v1/messages", msg(), one)).status).toBe(429);
   });
 
-  test("prices apply per model; count_tokens is free; cache tokens are priced as input", async () => {
+  test("prices apply per model; count_tokens is free; cache tokens have their own rates", async () => {
     const { base, logs } = await start({}, () =>
       json({ usage: { input_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 1_000_000, output_tokens: 1_000_000 } }),
     );
     await (await post(base, "/v1/messages", msg({ model: "other-model" }))).text();
     await (await post(base, "/v1/messages/count_tokens", msg())).text();
     await expect.poll(() => logs.length).toBe(2);
-    expect(JSON.parse(logs[0]!)).toMatchObject({ jobSpendUsd: 5 }); // 3 * 1 + 1 * 2
-    expect(JSON.parse(logs[1]!)).toMatchObject({ jobSpendUsd: 5 });
+    expect(JSON.parse(logs[0]!)).toMatchObject({ jobSpendUsd: 4.35 }); // 1 + 0.1 + 1.25 + 2 (default cache rates)
+    expect(JSON.parse(logs[1]!)).toMatchObject({ jobSpendUsd: 4.35 });
   });
 
   test("the log has the job's spend so far and its limit in dollars, and no key or secret", async () => {
@@ -572,5 +572,219 @@ describe("spend limit", () => {
     const all = logs.join("\n");
     expect(all).not.toContain(SECRET);
     expect(all).not.toContain(one["x-api-key"]);
+  });
+});
+
+describe("per-job usage record (GET /usage/<job>)", () => {
+  const JOBID = "pi-job-1";
+  const read = async (base: string, job = JOBID, key = usageKey(SECRET, job, FAR)) => {
+    const r = await fetch(`${base}/usage/${job}`, { headers: { authorization: `Bearer ${key}` } });
+    return { status: r.status, body: r.status === 200 ? ((await r.json()) as any) : await r.text() };
+  };
+  const run = async (base: string, body: object = msg(), headers?: Record<string, string>) => (await post(base, "/v1/messages", body, headers)).text();
+  const cacheUsage = { input_tokens: 1_000_000, cache_read_input_tokens: 2_000_000, cache_creation_input_tokens: 1_000_000, output_tokens: 1_000_000 };
+
+  test("AC-3: a charged cost is used as is and differs from the computed figure", async () => {
+    const { base } = await start({}, () => json({ usage: { ...cacheUsage, cost: 0.5 } }));
+    await run(base);
+    const { body } = await read(base);
+    expect(body.spend).toEqual({ usd: 0.5, chargedUsd: 0.5, computedUsd: 0, chargedRequests: 1, computedRequests: 0 });
+    expect(body.tokens).toEqual({ input: 1_000_000, cacheRead: 2_000_000, cacheWrite: 1_000_000, output: 1_000_000 });
+  });
+
+  test("AC-3: a streamed response reports its cost in the final message_delta", async () => {
+    const { base } = await start({}, () =>
+      sse([
+        { type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 1 } } },
+        { type: "message_delta", usage: { output_tokens: 20, cost: 0.0042 } },
+      ]),
+    );
+    await run(base, msg({ stream: true }));
+    const { body } = await read(base);
+    expect(body.spend).toMatchObject({ usd: 0.0042, chargedRequests: 1, computedRequests: 0 });
+  });
+
+  test("AC-4: without a cost the figure is computed with cache read and write at their own rates", async () => {
+    const { base } = await start({ MODEL_PRICES: "claude-a=3/15,other-model=1/2" }, () => json({ usage: cacheUsage }));
+    await run(base);
+    // 3 + 2 * 0.3 + 3.75 + 15
+    expect((await read(base)).body.spend).toMatchObject({ usd: 22.35, chargedUsd: 0, computedUsd: 22.35, computedRequests: 1 });
+  });
+
+  test("AC-4: explicit cache rates, and 1-hour writes at twice the input rate", async () => {
+    const { base } = await start({ MODEL_PRICES: "claude-a=3/15/0.5/4,other-model=1/2" }, () =>
+      json({ usage: { input_tokens: 0, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 2_000_000, cache_creation: { ephemeral_5m_input_tokens: 1_000_000, ephemeral_1h_input_tokens: 1_000_000 }, output_tokens: 0 } }),
+    );
+    await run(base);
+    expect((await read(base)).body.spend.usd).toBe(10.5); // 0.5 + 1 * 4 + 1 * 6 (1-hour write: 2 * 3)
+  });
+
+  test("AC-7: mixed responses have one total and both counts", async () => {
+    let n = 0;
+    const { base } = await start({}, () => json({ usage: n++ === 0 ? { input_tokens: 1_000_000, cost: 1 } : { input_tokens: 1_000_000, output_tokens: 0 } }));
+    await run(base);
+    await run(base);
+    expect((await read(base)).body.spend).toEqual({ usd: 4, chargedUsd: 1, computedUsd: 3, chargedRequests: 1, computedRequests: 1 });
+  });
+
+  test("an upstream error with no usage counts as neither charged nor computed", async () => {
+    const { base } = await start({}, () => json({ type: "error" }, 529));
+    await run(base);
+    expect((await read(base)).body.spend).toMatchObject({ usd: 0, chargedRequests: 0, computedRequests: 0 });
+  });
+
+  test("AC-6: a charged response that reaches the limit stops the next request; the usage figure is the one checked", async () => {
+    const { base, calls } = await start({}, () => json({ usage: { input_tokens: 1, cost: 0.02 } }));
+    const one = { "x-api-key": keyFor(JOBID, 1) };
+    await run(base, msg(), one);
+    expect((await post(base, "/v1/messages", msg(), one)).status).toBe(429);
+    expect(calls).toHaveLength(1);
+    const { body } = await read(base);
+    expect(body.spend.usd).toBe(0.02);
+    expect(body.limitUsd).toBe(0.01);
+  });
+
+  test("AC-6: an upstream that never reports a cost is still limited", async () => {
+    const { base } = await start({}, () => json({ usage: { input_tokens: 1000, output_tokens: 500 } }));
+    const one = { "x-api-key": keyFor(JOBID, 1) };
+    await run(base, msg(), one);
+    expect((await post(base, "/v1/messages", msg(), one)).status).toBe(429);
+  });
+
+  test("AC-8: count_tokens and refused requests are not turns; AC-9: they are counted as refused", async () => {
+    const { base } = await start({ MAX_REQUESTS_PER_JOB: "3" });
+    await run(base); // turn 1
+    await post(base, "/v1/messages/count_tokens", msg()); // request 2, not a turn
+    await post(base, "/v1/messages", msg({ model: "nope" })); // 403
+    await post(base, "/v1/messages", "not json"); // 400
+    await post(base, "/v1/messages", msg()); // request 3: forwarded, turn 2
+    await post(base, "/v1/messages", msg()); // 429 request limit
+    await post(base, "/v1/messages", msg(), { "x-api-key": "bad" }); // 401: no job to count against
+    const { body } = await read(base);
+    expect(body).toMatchObject({ turns: 2, refused: 3, retried: 0 });
+  });
+
+  test("AC-9: a 413 is refused", async () => {
+    const { base } = await start({ MAX_BODY_BYTES: "50" });
+    await post(base, "/v1/messages", msg({ messages: [{ role: "user", content: "x".repeat(200) }] }));
+    expect((await read(base)).body).toMatchObject({ turns: 0, refused: 1 });
+  });
+
+  test("AC-9: the same body after a 529 is a retry (and a turn); a different body is not", async () => {
+    let n = 0;
+    const { base } = await start({}, () => (n++ === 0 ? json({ type: "error" }, 529) : json({ usage: { input_tokens: 1 } })));
+    await run(base, msg({ max_tokens: 10 }));
+    await run(base, msg({ max_tokens: 11 }));
+    expect((await read(base)).body).toMatchObject({ turns: 2, retried: 0 });
+    await run(base, msg({ max_tokens: 10 }));
+    expect((await read(base)).body).toMatchObject({ turns: 3, retried: 1 });
+    await run(base, msg({ max_tokens: 10 })); // the failure was used up: a repeat after success is a new request
+    expect((await read(base)).body).toMatchObject({ turns: 4, retried: 1 });
+  });
+
+  test("AC-9: a repeat after an upstream failure (502) and after an SSE error event is a retry", async () => {
+    let n = 0;
+    const { base } = await start({}, () => {
+      n++;
+      if (n === 1) throw new Error("connection refused");
+      if (n === 3) return sse([{ type: "error", error: { type: "overloaded_error", message: "x" } }]);
+      return json({ usage: { input_tokens: 1 } });
+    });
+    await run(base, msg({ max_tokens: 5 })); // 502
+    await run(base, msg({ max_tokens: 5 })); // retry, succeeds
+    await run(base, msg({ max_tokens: 6, stream: true })); // SSE error
+    await run(base, msg({ max_tokens: 6, stream: true })); // retry
+    expect((await read(base)).body).toMatchObject({ turns: 4, retried: 2, refused: 0 });
+  });
+
+  test("AC-9: a repeat after a client disconnect is not a retry", async () => {
+    const { base, logs } = await start({}, (call) =>
+      new Response(new ReadableStream({ start(ctl) { call.signal?.addEventListener("abort", () => ctl.error(call.signal!.reason)); } }), { headers: { "content-type": "text/event-stream" } }),
+    );
+    const ac = new AbortController();
+    const p = fetch(base + "/v1/messages", { method: "POST", headers: { "x-api-key": JOB }, body: JSON.stringify(msg({ stream: true })), signal: ac.signal }).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 50));
+    ac.abort();
+    await p;
+    await expect.poll(() => logs.length).toBe(1);
+    const again = fetch(base + "/v1/messages", { method: "POST", headers: { "x-api-key": JOB }, body: JSON.stringify(msg({ stream: true })), signal: AbortSignal.timeout(100) }).catch(() => undefined);
+    await again;
+    expect((await read(base)).body).toMatchObject({ turns: 2, retried: 0 });
+  });
+
+  test("AC-13: a stream that errors mid-way still adds the usage seen so far and is one turn", async () => {
+    const { base } = await start({}, () =>
+      new Response(
+        new ReadableStream({
+          start(ctl) {
+            ctl.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 1_000_000, cache_read_input_tokens: 1_000_000 } } })}\n\n`));
+            setTimeout(() => ctl.error(new Error("boom")), 30);
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+    );
+    await post(base, "/v1/messages", msg({ stream: true })).then((r) => r.text()).catch(() => undefined);
+    await expect.poll(async () => (await read(base)).body.tokens.input).toBe(1_000_000);
+    expect((await read(base)).body).toMatchObject({ turns: 1, tokens: { input: 1_000_000, cacheRead: 1_000_000 }, spend: { usd: 3.3 } });
+  });
+
+  test("AC-13: a client that disconnects mid-stream adds the usage seen so far", async () => {
+    const { base, logs } = await start({}, (call) =>
+      new Response(
+        new ReadableStream({
+          start(ctl) {
+            call.signal?.addEventListener("abort", () => ctl.error(call.signal!.reason));
+            ctl.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 1_000_000 } } })}\n\n`));
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+    );
+    const ac = new AbortController();
+    const r = await fetch(base + "/v1/messages", { method: "POST", headers: { "x-api-key": JOB }, body: JSON.stringify(msg({ stream: true })), signal: ac.signal });
+    await r.body!.getReader().read();
+    ac.abort();
+    await expect.poll(() => logs.length).toBe(1);
+    expect((await read(base)).body).toMatchObject({ turns: 1, spend: { usd: 3 } });
+  });
+
+  test("the usage figures use the same total as the log and the limit", async () => {
+    const { base, logs } = await start({}, () => json({ usage: { input_tokens: 1000, cost: 0.004 } }));
+    await run(base);
+    await expect.poll(() => logs.length).toBe(1);
+    expect(JSON.parse(logs[0]!)).toMatchObject({ jobSpendUsd: 0.004, turns: 1 });
+  });
+
+  test("timestamps are ISO; unknown job is 404; missing, wrong, expired or job keys are 401", async () => {
+    const clock = { t: 5_000 };
+    const { base } = await start({}, undefined, clock);
+    await run(base);
+    clock.t = 9_000;
+    await run(base);
+    const { body } = await read(base);
+    expect(body).toMatchObject({ firstAt: "1970-01-01T00:00:05.000Z", lastAt: "1970-01-01T00:00:09.000Z" });
+    expect((await read(base, "pi-other")).status).toBe(404);
+    expect((await fetch(`${base}/usage/${JOBID}`)).status).toBe(401);
+    expect((await read(base, JOBID, usageKey(SECRET, "pi-other", FAR))).status).toBe(401); // another job's key
+    expect((await read(base, JOBID, usageKey(SECRET, JOBID, 5))).status).toBe(401); // expired
+    expect((await read(base, JOBID, JOB)).status).toBe(401); // a job key is not a usage key
+    expect((await fetch(`${base}/v1/usage/${JOBID}`, { headers: { authorization: `Bearer ${usageKey(SECRET, JOBID, FAR)}` } })).status).toBe(200);
+  });
+
+  test("a usage key is not a valid job key", async () => {
+    const { base } = await start();
+    const r = await post(base, "/v1/messages", msg(), { "x-api-key": usageKey(SECRET, JOBID, FAR) });
+    expect(r.status).toBe(401);
+  });
+
+  test("a record is dropped 24 hours after its key expires, and not before", async () => {
+    const clock = { t: 0 };
+    const { base } = await start({}, undefined, clock);
+    await run(base, msg(), { "x-api-key": keyFor(JOBID, 100_000, 1_000) }); // expires at t = 1000 s
+    clock.t = 1_000_000 + 24 * 3_600_000 - 1;
+    expect((await read(base, JOBID, usageKey(SECRET, JOBID, FAR))).status).toBe(200);
+    clock.t += 2;
+    expect((await read(base, JOBID, usageKey(SECRET, JOBID, FAR))).status).toBe(404);
   });
 });

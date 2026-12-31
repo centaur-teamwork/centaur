@@ -15,6 +15,7 @@ import type { Role } from "./role.js";
 import { show } from "./show.js";
 import { jobEndedLine, statusBody, syncStatus } from "./status.js";
 import type { StatusHint } from "./status.js";
+import type { UsageSource } from "./run-usage.js";
 import { nextState } from "./transition.js";
 import type { Workflow } from "./workflow.js";
 
@@ -40,6 +41,8 @@ export interface PassContext {
   checks: { maxWait: string; maxRounds: number };
   /** Starts the agent job for the latest handoff when it is for an agent step. Leave it out to start nothing. */
   jobs?: Pick<JobStarter, "ensureJob" | "jobStatus" | "stopJobs" | "renewToken">;
+  /** Where the figures of a job's requests come from (the AI proxy). Leave it out and they show as "not available". */
+  usage?: UsageSource;
   /** Where log lines go (they never hold a token); defaults to stderr. */
   log?: (line: string) => void;
   /** The clock; defaults to the real one. For tests. */
@@ -183,7 +186,7 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
       round: state.round,
       handoffId,
       pullRequest: pr?.number,
-      statusBody: statusBody({ role, step: state.step, round: startNumber(earlierThan(handoffId), state.step), handoffId, state: { kind: "running" } }),
+      statusBody: statusBody({ role, step: state.step, round: startNumber(earlierThan(handoffId), state.step), handoffId, state: { kind: "running" }, run: { model: role.model.default, effort: role.model.thinking } }),
     });
   };
 

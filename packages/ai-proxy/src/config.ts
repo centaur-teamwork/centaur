@@ -3,10 +3,16 @@ import { parseSecret } from "./job-key.js";
 export type UpstreamAuth = "x-api-key" | "bearer";
 
 export interface ModelPrice {
-  /** US dollars per million input tokens (cache reads and writes are priced as input). */
+  /** US dollars per million input tokens. */
   input: number;
   /** US dollars per million output tokens. */
   output: number;
+  /** US dollars per million cache read tokens (default 0.1 × input). */
+  cacheRead: number;
+  /** US dollars per million cache write tokens, 5-minute lifetime (default 1.25 × input). */
+  cacheWrite: number;
+  /** US dollars per million cache write tokens with a 1-hour lifetime (always 2 × input). */
+  cacheWrite1h: number;
 }
 
 export interface Config {
@@ -47,6 +53,9 @@ function list(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
+/** A product without float noise (0.8 × 0.1 is 0.08, not 0.08000000000000002). */
+const times = (a: number, b: number): number => Math.round(a * b * 1e9) / 1e9;
+
 /** Parses and checks the environment. Throws when the configuration is unusable. */
 export function loadConfig(env: Env): Config {
   const allowedModels = new Set(list(env.ALLOWED_MODELS));
@@ -72,9 +81,14 @@ export function loadConfig(env: Env): Config {
 
   const prices = new Map<string, ModelPrice>();
   for (const pair of list(env.MODEL_PRICES)) {
-    const m = /^([^=]+)=([0-9]+(?:\.[0-9]+)?)\/([0-9]+(?:\.[0-9]+)?)$/.exec(pair);
-    if (!m) throw new Error(`MODEL_PRICES entry "${pair}" must look like name=input/output (US dollars per million tokens)`);
-    prices.set(m[1]!.trim(), { input: Number(m[2]), output: Number(m[3]) });
+    const bad = `MODEL_PRICES entry "${pair}" must look like name=input/output or name=input/output/cacheRead/cacheWrite (US dollars per million tokens)`;
+    const i = pair.indexOf("=");
+    if (i < 1) throw new Error(bad);
+    const name = pair.slice(0, i).trim();
+    const parts = pair.slice(i + 1).split("/").map((p) => p.trim());
+    if (!name || (parts.length !== 2 && parts.length !== 4) || !parts.every((p) => /^[0-9]+(?:\.[0-9]+)?$/.test(p))) throw new Error(bad);
+    const [input, output, cacheRead, cacheWrite] = parts.map(Number) as [number, number, number?, number?];
+    prices.set(name, { input, output, cacheRead: cacheRead ?? times(input, 0.1), cacheWrite: cacheWrite ?? times(input, 1.25), cacheWrite1h: times(input, 2) });
   }
   for (const model of allowedModels) {
     if (!prices.has(model)) throw new Error(`MODEL_PRICES has no price for allowed model "${model}"`);

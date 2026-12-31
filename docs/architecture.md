@@ -84,7 +84,7 @@ labels. If the latest accepted handoff is for step S and the issue lacks `centau
 issue is **parked**: the pass stops the issue's jobs, reports `nothing` / `parked` and does nothing else. Adding the
 start label again to a parked issue starts over: a handoff for the start step (the state's `round` is 1; the step line shows how often the step has started), with `previous` set to the
 latest handoff, after the same write-access check. A closed or paused issue comes first; the start and parking checks
-run after the chain check and before everything else. The code is in `entry.ts` and `pass.ts`.
+run after the chain check and before everything else. When an issue closes, `run` removes its step labels, `centaur:paused` and `centaur:need-input` by the next cycle (see "Run the loop"); to restart a closed issue, reopen it first, then add the start label. The code is in `entry.ts` and `pass.ts`.
 
 ## Results that don't count
 
@@ -212,9 +212,19 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   starts the job, whose name comes from the note's ID. A note from anyone else doesn't count. If the job can't be started
   it is tried again for an hour with the same note, then `retrospective_gave_up` is logged. If the orchestrator stops
   between the note and the job, that issue gets no retrospective, and never two.
+- **Closed issues lose their labels.** After the retrospectives, every cycle with a config takes the step labels of the
+  workflow, `centaur:paused` and `centaur:need-input` off closed issues, however they closed (merge, a person, or
+  `closed_completed` / `closed_not_planned`); `centaur:misses` and labels that aren't Centaur's stay. The first cycle
+  after `run` starts sweeps every closed issue that has one of these labels, however long ago it closed, and logs
+  `{"event":"labels_removed","issue":…,"labels":[…]}` for each. Later cycles make one request for the closed issues updated
+  since the last cycle (plus a minute of overlap). Each issue is read again before a label is removed, and an issue that
+  was reopened is left alone. A failure for one issue is logged as an error and retried next cycle (a 404 or 410, an issue that is gone, is logged and not retried); the others go on. The
+  watermark and the retry list are in memory only, so a restart sweeps again. This runs after the retrospectives, which
+  find an issue whose label is already gone from its `labeled` events, and it starts no retrospective itself. A
+  start label added to a closed issue is removed too: reopen the issue first.
 - **Errors.** If a pass throws, the error is logged and the cycle goes on. If listing issues or jobs, or making the
   token, fails, the error is logged, the cycle ends and the next one runs on schedule. Every GitHub request times
-  out after 30 seconds, so a pass can't hang the loop.
+  out after 30 seconds, so a pass can't hang the loop. A failing label cleanup is logged and doesn't end the cycle.
 - **Rate limits.** A 403 or 429 with `x-ratelimit-remaining: 0` or `retry-after` ends the cycle. The next cycle waits
   for the longer of the interval and the later of `retry-after` and `x-ratelimit-reset` (at most 15 minutes), and
   `{"event":"rate_limited","waitMs":…}` is logged. A 403 or 429 without those headers is an ordinary error.
@@ -230,7 +240,7 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
 - **Output.** Stdout gets one JSON line per event, each with `time`: `cycle_start`; `{issue, report}` per pass (the report lists `stopped`, the names of the jobs the pass stopped, and `stopError` when a stop
   failed and no later stop in the pass succeeded, each only when set);
   `{issue?, error}` per error (the message only, one line); `retrospectives` with a report, `retrospective_started`,
-  `retrospective_finished`, `retrospective_failed`, `retrospective_gave_up`; `cycle_end` with `issues` and `ms`; `rate_limited`; the config events above;
+  `retrospective_finished`, `retrospective_failed`, `retrospective_gave_up`; `labels_removed`; `cycle_end` with `issues` and `ms`; `rate_limited`; the config events above;
   `stopping`. Tokens and keys are removed from every line, including error messages.
 - **Stopping.** On the first SIGTERM or SIGINT the pass in progress finishes, `stopping` is logged and `run` exits
   with status 0; during a wait it exits at once. A second signal exits at once with status 1.

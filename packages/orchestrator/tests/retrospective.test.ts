@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { GitHubError, createRetrospectives, parseRole, parseSettings, parseWorkflow, signHandoff, writeHandoff, buildRetrospectivePrompt, RETROSPECTIVE_MARKER } from "../src/index.js";
+import { GitHubError, createClosedLabelCleanup, createRetrospectives, parseRole, parseSettings, parseWorkflow, signHandoff, writeHandoff, buildRetrospectivePrompt, RETROSPECTIVE_MARKER } from "../src/index.js";
 import type { GitHubComment, GitHubIssueEvent, GitHubClient, HandoffState, JobStatus, RetrospectiveCycle, Settings } from "../src/index.js";
 import type { ClosedIssue } from "../src/github.js";
 
@@ -281,6 +281,51 @@ describe("AC-11: which closed issues are looked at", () => {
     s.w.add(5, { labels: [], events: [{ id: 1, event: "labeled", label: "centaur:build", actor: "x", createdAt: ago(HOUR) }] });
     await s.r.runCycle(s.cycle());
     expect(s.j.ensured.map((e) => e["issue"])).toEqual([5]);
+  });
+
+  describe("with the closed-issue label cleanup (#107)", () => {
+    /** The retrospective world plus what the cleanup needs, on the same issues. */
+    const withCleanup = (s: ReturnType<typeof setup>) => {
+      const client = {
+        ...s.w.client,
+        async listClosedIssuesWithLabel(l: string) { return [...s.w.issues].filter(([, i]) => i.labels.includes(l)).map(([n]) => n); },
+        async getIssue(n: number) { return { state: "closed" as const, labels: [...s.w.issues.get(n)!.labels] }; },
+        async removeLabel(n: number, l: string) { const i = s.w.issues.get(n)!; i.labels = i.labels.filter((x) => x !== l); },
+      } as unknown as GitHubClient;
+      return createClosedLabelCleanup({ client: async () => client, now: () => new Date(NOW), log: () => {} });
+    };
+    const labelled = { events: [{ id: 1, event: "labeled", label: "centaur:build", actor: "x", createdAt: ago(HOUR) }] };
+
+    test("AC-5: the label is removed first, then discovery still finds the issue, once, also after a restart", async () => {
+      const s = setup();
+      s.w.add(5, labelled);
+      await withCleanup(s).runCycle(STEP_LABELS);
+      expect(s.w.issues.get(5)!.labels).toEqual([]);
+      await s.r.runCycle(s.cycle());
+      expect(s.j.ensured.map((e) => e["issue"])).toEqual([5]);
+      const restarted = s.make();
+      await restarted.runCycle(s.cycle());
+      expect(s.j.ensured).toHaveLength(1);
+      expect(s.w.posted).toHaveLength(1);
+    });
+
+    test("AC-5: no retrospective for a misses issue, or one that never had a step label", async () => {
+      const s = setup();
+      s.w.add(6, { labels: ["centaur:misses", "centaur:build"], ...labelled });
+      s.w.add(7, { labels: ["centaur:paused"] });
+      await withCleanup(s).runCycle(STEP_LABELS);
+      await s.r.runCycle(s.cycle());
+      expect(s.j.ensured).toEqual([]);
+    });
+
+    test("AC-7: cleaning an issue closed long ago does not make it look new", async () => {
+      const s = setup();
+      s.w.add(8, { closedAt: ago(300 * 24 * HOUR), ...labelled });
+      await withCleanup(s).runCycle(STEP_LABELS);
+      expect(s.w.issues.get(8)!.labels).toEqual([]);
+      await s.r.runCycle(s.cycle());
+      expect(s.j.ensured).toEqual([]);
+    });
   });
 
   test("a later cycle looks back from the previous cycle, with a minute of overlap", async () => {

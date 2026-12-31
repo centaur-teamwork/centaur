@@ -56,6 +56,7 @@ function fake(comments: GitHubComment[]) {
     async getMergeable() { return { mergeable: "clean" as const, head: "a".repeat(40) }; },
     async listOpenIssuesWithLabel(): Promise<number[]> { return []; },
     async listClosedIssuesSince() { return []; },
+    async listClosedIssuesWithLabel() { return []; },
   };
   return f satisfies GitHubClient & object;
 }
@@ -345,6 +346,17 @@ describe("cli run", () => {
   }
   const lines = (r: { out: string[] }) => r.out.map((l) => JSON.parse(l) as Record<string, unknown>);
 
+  test("a closed issue with a step label loses it in the first cycle, and the removal is logged (#107)", async () => {
+    const c = fake(handoffComments());
+    c.labels = ["centaur:build", "bug"];
+    (c as GitHubClient).getIssue = async () => ({ state: "closed", labels: [...c.labels] });
+    (c as GitHubClient).listClosedIssuesWithLabel = async (l) => (l === "centaur:build" ? [issue] : []);
+    const r = await runCmd({ client: c });
+    expect(r.code).toBe(0);
+    expect(c.labels).toEqual(["bug"]);
+    expect(lines(r)).toContainEqual(expect.objectContaining({ event: "labels_removed", issue, labels: ["centaur:build"] }));
+  });
+
   test("AC-1: runs cycles with the default interval of 1m until a signal, then exits 0", async () => {
     const c = fake(handoffComments());
     (c as GitHubClient).listOpenIssuesWithLabel = async (l) => (l === "centaur:build" ? [issue] : []);
@@ -402,7 +414,7 @@ describe("cli run", () => {
         },
       });
       expect(r.code).toBe(0);
-      expect(asked).toHaveLength(2);
+      expect(asked).toHaveLength(3); // two for the retrospectives, one for the label cleanup (the first cycle sweeps instead)
       expect(ensured).toHaveLength(1);
       expect(ensured[0]).toMatchObject({ repository: repo, issue, model: cfg.settings.learning.model });
       expect(String(ensured[0]!["prompt"])).toContain(`Issue #${issue} in ${repo}`);

@@ -17,7 +17,7 @@ Agents never hold a model key. Their requests come here. The proxy holds the key
 | Variable | Default | Meaning |
 |---|---|---|
 | `ALLOWED_MODELS` | required | Comma-separated model names clients may ask for. Startup fails when empty. |
-| `MODEL_PRICES` | required | `name=input/output,…`: US dollars per million tokens for each allowed model, e.g. `claude-sonnet-5-5=3/15`. Startup fails when an allowed model has no price. |
+| `MODEL_PRICES` | required | `name=input/output,…`: US dollars per million tokens for each allowed model, e.g. `claude-sonnet-5-5=2/10`. Startup fails when an allowed model has no price. |
 | `JOB_KEY_SECRET` | required | The signing secret: at least 32 bytes, written as **hex** (64 or more characters of `0-9a-f`) or **base64**. A value of only hex digits is read as hex. Startup fails when missing, too short or neither form. Never logged. Make one with `openssl rand -hex 32`. |
 | `MODEL_MAP` | empty | `name=upstream-name,…` maps client model names to upstream names. |
 | `UPSTREAM_URL` | `https://api.anthropic.com` | Base URL; `/v1/messages` is appended. |

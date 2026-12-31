@@ -86,6 +86,9 @@ kubectl apply -k deploy/
 kubectl -n centaur get pods
 ```
 
+The AI proxy reads its ConfigMap only when it starts. After editing `ai-proxy/configmap.yaml`, apply it and run
+`kubectl -n centaur rollout restart deployment/centaur-ai-proxy`.
+
 Edit the model, prices and limits in `ai-proxy/configmap.yaml` (a comment shows the gateway form of `UPSTREAM_URL`), and the
 allowed hosts in `egress-proxy/configmap.yaml`.
 

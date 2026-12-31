@@ -36,7 +36,7 @@ describe("this repository's .centaur/", () => {
     }
   });
 
-  test("architect and reviewer default to Sonnet, with the template's allowed lists", async () => {
+  test("architect and reviewer default to Opus, with the template's allowed lists", async () => {
     const c = await loadConfigDir(REPO_CONFIG);
     const tpl = join(dir, "tpl");
     await cp(TEMPLATES, tpl, { recursive: true });
@@ -47,7 +47,7 @@ describe("this repository's .centaur/", () => {
       const mine = c.roles[r]!;
       const theirs = t.roles[r]!;
       if (mine.kind !== "ai" || theirs.kind !== "ai") throw new Error(`${r} is not an agent`);
-      expect(mine.model.default).toBe("claude-sonnet-5-5");
+      expect(mine.model.default).toBe("claude-opus-5-5");
       expect(mine.model.allowed).toEqual(theirs.model.allowed);
     }
   });

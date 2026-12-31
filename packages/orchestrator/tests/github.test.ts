@@ -312,6 +312,24 @@ describe("errors and listOpenIssuesWithLabel", () => {
   });
 });
 
+describe("listClosedIssuesWithLabel", () => {
+  test("asks for closed issues with the label, follows pages, skips pull requests, sorts and de-duplicates", async () => {
+    const { calls, client } = fake([
+      { body: [{ number: 9 }, { number: 4, pull_request: {} }, { number: 2 }], link: `<${BASE}/issues?page=2>; rel="next"` },
+      { body: [{ number: 5 }, { number: 2 }] },
+    ]);
+    expect(await client.listClosedIssuesWithLabel("centaur:triage")).toEqual([2, 5, 9]);
+    expect(calls[0]!.url).toBe(`${BASE}/issues?state=closed&labels=centaur%3Atriage&per_page=100`);
+    expect(calls[1]!.url).toBe(`${BASE}/issues?page=2`);
+  });
+
+  test("rejects an empty or long label", async () => {
+    const { client } = fake([]);
+    await expect(client.listClosedIssuesWithLabel("")).rejects.toThrow();
+    await expect(client.listClosedIssuesWithLabel("x".repeat(101))).rejects.toThrow();
+  });
+});
+
 describe("listClosedIssuesSince", () => {
   test("asks for closed issues updated since, follows pages, drops pull requests, orders by close time", async () => {
     const { calls, client } = fake([

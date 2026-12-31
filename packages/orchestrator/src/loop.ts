@@ -20,6 +20,8 @@ export interface LoopDeps {
   signal: AbortSignal;
   /** Runs once at the end of each cycle that had a config, after the passes (see retrospective.ts). */
   retrospectives?: () => Promise<unknown>;
+  /** Runs after the retrospectives: takes Centaur's labels off closed issues (see closed-labels.ts). */
+  closedLabels?: () => Promise<unknown>;
   log(record: Record<string, unknown>): void;
 }
 
@@ -105,6 +107,17 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
       if (deps.retrospectives !== undefined && waitMs === 0 && !deps.signal.aborted) {
         try {
           log({ event: "retrospectives", report: await deps.retrospectives() });
+        } catch (e) {
+          log({ error: message(e) });
+          if (isRateLimited(e)) {
+            waitMs = Math.max(waitMs, rateLimitWaitMs(e, deps.now()));
+            log({ event: "rate_limited", waitMs });
+          }
+        }
+      }
+      if (deps.closedLabels !== undefined && waitMs === 0 && !deps.signal.aborted) {
+        try {
+          await deps.closedLabels();
         } catch (e) {
           log({ error: message(e) });
           if (isRateLimited(e)) {

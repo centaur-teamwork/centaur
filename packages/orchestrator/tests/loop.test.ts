@@ -420,3 +420,49 @@ describe("runLoop retrospectives", () => {
     expect(h.sleeps).toEqual([120_000]);
   });
 });
+
+describe("runLoop closedLabels", () => {
+  test("runs once per cycle, after the retrospectives", async () => {
+    const order: string[] = [];
+    const h = harness({
+      cycles: 2,
+      retrospectives: async () => { order.push("retro"); },
+      closedLabels: async () => { order.push("closed"); },
+    });
+    await h.run();
+    expect(order).toEqual(["retro", "closed", "retro", "closed"]);
+  });
+
+  test("runs without retrospectives; not without a config", async () => {
+    let calls = 0;
+    await harness({ closedLabels: async () => { calls++; } }).run();
+    expect(calls).toBe(1);
+    await harness({ prepare: async () => false, closedLabels: async () => { calls++; } }).run();
+    expect(calls).toBe(1);
+  });
+
+  test("not after a rate limit in a pass", async () => {
+    let calls = 0;
+    const h = harness({ listIssuesWithLabel: async () => [1], pass: async () => { throw rl({ retryAfterSeconds: 5 }); }, closedLabels: async () => { calls++; } });
+    await h.run();
+    expect(calls).toBe(0);
+  });
+
+  test("not when the signal aborted during the cycle", async () => {
+    let calls = 0;
+    const h = harness({ closedLabels: async () => { calls++; } });
+    h.deps.retrospectives = async () => { h.abort.abort(); };
+    await h.run();
+    expect(calls).toBe(0);
+  });
+
+  test("an error is logged and the cycle ends normally; a rate limit sets the wait", async () => {
+    const a = harness({ cycles: 2, closedLabels: async () => { throw new Error("boom"); } });
+    await a.run();
+    expect(a.logs.filter((l) => l["error"] === "boom")).toHaveLength(2);
+    expect(a.logs.filter((l) => l["event"] === "cycle_end")).toHaveLength(2);
+    const b = harness({ closedLabels: async () => { throw rl({ retryAfterSeconds: 90 }); } });
+    await b.run();
+    expect(b.sleeps).toEqual([90_000]);
+  });
+});

@@ -98,6 +98,8 @@ export interface GitHubClient {
   getChecks(sha: string): Promise<ChecksResult>;
   /** Numbers of the open issues with the label, ascending. Pull requests are left out. */
   listOpenIssuesWithLabel(label: string): Promise<number[]>;
+  /** Numbers of the closed issues with the label, ascending. Pull requests are left out. */
+  listClosedIssuesWithLabel(label: string): Promise<number[]>;
   /**
    * The closed issues updated at or after `since`, oldest close first. GitHub's `since` filters on the last update,
    * not on the close time, so a caller that needs the close time must check `closedAt`. Pull requests are left out.
@@ -194,6 +196,19 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
     if (typeof sha !== "string" || !SHA.test(sha)) throw new Error(`sha must be 40 lowercase hex characters, got ${JSON.stringify(sha)}`);
   }
 
+  async function listWithLabel(state: "open" | "closed", label: string): Promise<number[]> {
+    if (typeof label !== "string" || label === "" || label.length > 100) throw new Error("label must be 1 to 100 characters");
+    const out: number[] = [];
+    let url: string | undefined = `${API}${repo}/issues?state=${state}&labels=${encodeURIComponent(label)}&per_page=100`;
+    while (url !== undefined) {
+      const response = await request("GET", url);
+      const page = (await response.json()) as Array<{ number: number; pull_request?: unknown }>;
+      for (const i of page) if (i.pull_request === undefined && Number.isSafeInteger(i.number) && i.number > 0) out.push(i.number);
+      url = nextUrl(response.headers.get("link"));
+    }
+    return [...new Set(out)].sort((a, b) => a - b);
+  }
+
   return {
     async getIssue(issue) {
       assertId("issue", issue);
@@ -287,18 +302,8 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       const state = pr.merged_at ? "merged" : pr.state === "open" ? "open" : "closed";
       return { number: pr.number, state, head: pr.head.sha, headAuthor: commit.author?.login ?? "" };
     },
-    async listOpenIssuesWithLabel(label) {
-      if (typeof label !== "string" || label === "" || label.length > 100) throw new Error("label must be 1 to 100 characters");
-      const out: number[] = [];
-      let url: string | undefined = `${API}${repo}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`;
-      while (url !== undefined) {
-        const response = await request("GET", url);
-        const page = (await response.json()) as Array<{ number: number; pull_request?: unknown }>;
-        for (const i of page) if (i.pull_request === undefined && Number.isSafeInteger(i.number) && i.number > 0) out.push(i.number);
-        url = nextUrl(response.headers.get("link"));
-      }
-      return [...new Set(out)].sort((a, b) => a - b);
-    },
+    listOpenIssuesWithLabel: (label) => listWithLabel("open", label),
+    listClosedIssuesWithLabel: (label) => listWithLabel("closed", label),
     async listClosedIssuesSince(since) {
       if (!(since instanceof Date) || Number.isNaN(since.getTime())) throw new Error("since must be a valid date");
       const out: ClosedIssue[] = [];

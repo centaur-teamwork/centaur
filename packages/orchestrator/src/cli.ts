@@ -18,6 +18,7 @@ import { createJobStarter } from "./job-starter.js";
 import type { JobStarter, JobStarterOptions } from "./job-starter.js";
 import { createKubeClient } from "./kube.js";
 import type { KubeClient } from "./kube.js";
+import { createClosedLabelCleanup } from "./closed-labels.js";
 import { createRetrospectives } from "./retrospective.js";
 import { runPass } from "./pass.js";
 import type { PassContext } from "./pass.js";
@@ -55,7 +56,8 @@ const USAGE = `Usage: centaur-orchestrator pass <issue> --repo <owner/name> [--c
 pass: runs one pass over one issue.
 run:  runs a pass over every issue with a step label, and every issue with an agent job, every --interval
       (default 1m, at least 15s). When jobs are on, each cycle also starts the retrospective of each issue closed
-      since the last one (see learning in centaur.yaml). Runs until stopped (SIGTERM or SIGINT; a second signal exits at once).
+      since the last one (see learning in centaur.yaml). It also removes the step labels, centaur:paused and
+      centaur:need-input from closed issues. Runs until stopped (SIGTERM or SIGINT; a second signal exits at once).
       It makes its own installation tokens and prints one JSON line per event.
 
 Environment:
@@ -254,6 +256,12 @@ async function runCommand(
           })
         : undefined;
 
+    const cleanup = createClosedLabelCleanup({
+      client: clientFor,
+      now: () => io.now(),
+      log: (record) => line({ time: io.now().toISOString(), ...record }),
+    });
+
     const abort = new AbortController();
     let signals = 0;
     const off = io.onSignal(() => {
@@ -288,6 +296,7 @@ async function runCommand(
               },
             }
           : {}),
+        closedLabels: async () => cleanup.runCycle(active!.stepLabels),
         now: () => io.now(),
         sleep: (ms, signal) => io.sleep(ms, signal),
         signal: abort.signal,
@@ -329,6 +338,7 @@ function dryRun(client: GitHubClient, print: (line: string) => void): GitHubClie
     findPullRequest: (branch) => client.findPullRequest(branch),
     getChecks: (sha) => client.getChecks(sha),
     listOpenIssuesWithLabel: (label) => client.listOpenIssuesWithLabel(label),
+    listClosedIssuesWithLabel: (label) => client.listClosedIssuesWithLabel(label),
     listClosedIssuesSince: (since) => client.listClosedIssuesSince(since),
     async closeIssue(issue, reason) {
       print(`close #${issue} as ${reason}`);

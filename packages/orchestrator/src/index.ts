@@ -45,6 +45,8 @@ export type { LoopDeps } from "./loop.js";
 export { createTokenSource } from "./token-source.js";
 export type { TokenSourceOptions } from "./token-source.js";
 export { parseInterval } from "./duration.js";
+export { cleanupLabels, createClosedLabelCleanup } from "./closed-labels.js";
+export type { ClosedLabelCleanupDeps } from "./closed-labels.js";
 export { createRetrospectives, RETROSPECTIVE_MARKER } from "./retrospective.js";
 export type { Retrospectives, RetrospectiveDeps, RetrospectiveCycle, RetrospectiveReport } from "./retrospective.js";
 export { buildRetrospectivePrompt } from "./retrospective-prompt.js";

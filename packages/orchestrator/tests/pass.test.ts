@@ -499,7 +499,7 @@ describe("runPass", () => {
       expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "merge_limit" });
       expect(builtIn(d.labels)).toEqual(["centaur:paused"]);
       expect(d.comments).toHaveLength(3);
-      expect(d.comments[2]!.body).toContain("<!-- centaur-merge-stop: 11 -->");
+      expect(d.comments[2]!.body).toContain("<!-- centaur-merge-limit: 11 -->");
       expect(d.comments[2]!.body).toContain("still doesn't merge cleanly");
       expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
 
@@ -531,6 +531,15 @@ describe("runPass", () => {
       d.labels = d.labels.filter((l) => l !== "centaur:paused");
       expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "merge_conflict" });
       expect(stateOf(d.comments.at(-1)!.body)).toMatchObject({ step: "build", send_backs: 1 });
+    });
+
+    test("removing the pause after merge_timeout keeps the count (TQ2a)", async () => {
+      const c = conflicting(buildDone({ result: "merge_conflict", result_url: "u1", send_backs: 3 }));
+      c.mergeable = "unknown";
+      expect(await runPass(c, at("2026-01-01T06:00:01Z"), issue)).toMatchObject({ outcome: "merge_timeout" });
+      c.labels = c.labels.filter((l) => l !== "centaur:paused");
+      c.mergeable = "conflicting";
+      expect(await runPass(c, at("2026-01-01T06:00:02Z"), issue)).toMatchObject({ outcome: "merge_limit" });
     });
 
     test("person steps, closed and merged PRs, and no PR are not read (AC-8)", async () => {

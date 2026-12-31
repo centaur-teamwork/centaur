@@ -35,10 +35,10 @@ request, and the comment ID of the handoff before it (`previous`; none on the fi
 
 The `<n>` in the step line is **not** the state's `round`. It counts how often the step has started on the issue: the
 handoffs for that step in the sound chain before this one, plus one. Every handoff is a start, so the opening handoff,
-a restart, a result that sends work back or moves it on, a `need_input` answer, a checks send-back and a resume each
+a restart, a result that sends work back or moves it on, a `need_input` answer, a checks or merge-conflict send-back and a resume each
 count, and old handoffs count like new ones (the number is worked out when the handoff is posted, from the chain; it
 is not stored). So a handoff can say `round 3` while its state line says `"round":1`. The reason for the start is the
-`Accepted: [/<result>](<url>)` line (with `Answer:` or `Checks failed on …` where they apply). Two handoffs have no
+`Accepted: [/<result>](<url>)` line (with `Answer:`, `Checks failed on …` or `Merge conflict on …` where they apply). Two handoffs have no
 accepted result and get a short line instead: `The issue entered the workflow.` for the opening handoff and `A person
 started the issue again.` for a restart of a parked issue; a resume after a pause has the line about the job that ended.
 If the number isn't given, the line shows the state's `round`, as before.
@@ -58,14 +58,16 @@ answer. Then the pass posts a new signed handoff for the same step and the same 
 the accepted line (`Answer: <url>`, `answer_url` in the state). After that it removes the label. A label left on the
 issue when the accepted result isn't `need_input` is removed. The code is in `pass.ts`.
 
-**Waiting for checks.** When an agent step ends with an accepted result that leads to a next step or to closing, and
-the issue's pull request is open, the pass reads the checks on its head before it moves on. While they are pending it
+**Before the next step: merge state and checks.** When an agent step ends with an accepted result that leads to a next step or to closing, and
+the issue's pull request is open, the pass first reads whether the pull request merges cleanly (`getMergeable`, GitHub's `mergeable`), then the checks on its head.
+*Merge state:* while GitHub hasn't computed it (or reports it for another head than the one the pass read) the pass posts nothing (`merge_pending`); past `checks.max_wait` after the result comment it pauses the issue once (`merge_timeout`, line `<!-- centaur-merge-stop: <result id> -->`). A conflict is read before the checks because CI doesn't run on a conflicting pull request and resolving the conflict runs it again. On a conflict the pass posts a handoff for the step in `last_push`, with the result `merge_conflict`, the same state `round`, a `Merge conflict on #<pr> at commit <sha>: …` line after the accepted line and `send_backs` in the state. Beyond `checks.max_rounds` send-backs in a row (`merge_limit`, line `<!-- centaur-merge-limit: <result id> -->`), or with no `last_push`, it pauses the issue once instead. If a person removes `centaur:paused` after the `merge_limit` pause (not after `merge_timeout` or the no-`last_push` pause) and the pull request still conflicts, the count starts again at 1; the same pause after failed checks (`checks_limit`) doesn't reset it. A conflict is only looked for when an agent step's result is accepted, so nothing is sent back while a job runs or during a person's step. If the call to GitHub fails, the pass fails, posts nothing and the next pass tries again.
+*Checks:* the pass then reads the checks. While they are pending it
 posts nothing (`checks_pending`); past `checks.max_wait` after the result comment it pauses the issue once
 (`checks_timeout`). Within 5 minutes of the result comment (a fixed grace period, as CI may not have registered its runs on a new head yet) "no checks" counts as pending; after that, no checks or passed checks change nothing. Failed checks send the work back: the pass posts a
 handoff for the step in `last_push`, with the result `checks_failed`, the same state `round`, a `Checks failed on #<pr> at
-commit <sha>.` line after the accepted line, and `checks_failures` in the state counting the failures in a row (any
-other handoff leaves it out). Beyond `checks.max_rounds` failures in a row, or with no `last_push`, the pass pauses the
-issue once instead. Person steps, built-in results and issues without an open pull request never read the checks.
+commit <sha>.` line after the accepted line, and `send_backs` in the state counting the `checks_failed` and `merge_conflict` send-backs in a row (any
+other handoff leaves it out; handoffs written with the old key `checks_failures` are still read). Beyond `checks.max_rounds` send-backs in a row, or with no `last_push`, the pass pauses the
+issue once instead. Person steps, built-in results and issues without an open pull request never read the merge state or the checks.
 The code is in `pass.ts`.
 
 **Entering, step labels and parking.** An issue enters when a person adds the start step's label,

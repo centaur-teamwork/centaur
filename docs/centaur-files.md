@@ -58,6 +58,7 @@ Every step has the built-in results without defining them. The comments at the t
 The workflow doesn't say which steps happen on a pull request; Centaur sees whether the issue has one open.
 
 - When an agent's step ends with one of its own results and the pull request is open, Centaur waits for the
+  pull request to merge cleanly into its base (if not, the work goes back with `merge_conflict`), then for the
   required checks before starting the next step. If one fails, the work goes back with `checks_failed`. If they
   take longer than `checks.max_wait`, the issue pauses for a person.
 - During a person's step, merging the pull request is the step's result that leads to `closed_completed`, and a
@@ -73,7 +74,7 @@ The workflow doesn't say which steps happen on a pull request; Centaur sees whet
 | `defaults.person` | `deadline` and `reminder` for person roles that don't set their own |
 | `defaults.issue.spend_usd` | Total model spend for one issue; no new step starts beyond it |
 | `checks.max_wait` | How long to wait for the required checks on a pull request before the issue pauses. Default `6h`. |
-| `checks.max_rounds` | How many times in a row failed checks send the work back to the agent before the issue pauses. At least `1`; default `3`. |
+| `checks.max_rounds` | How many times in a row failed checks or merge conflicts (counted together) send the work back to the agent before the issue pauses. At least `1`; default `3`. |
 | `egress.allowed_hosts` | Hosts agents may reach besides GitHub and the AI proxy, such as package registries. Code in a job can send data to them. |
 | `learning.enabled` | `false` turns the retrospective off. Default `true`. |
 | `learning.issues_before_fix` | The retrospective logs a fix once the same kind of miss has happened in this many different issues. At least `1`; default `3`. A missing fact is always logged at the first miss. |

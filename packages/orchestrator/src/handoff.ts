@@ -19,8 +19,8 @@ export interface HandoffState {
   answer_url?: string;
   /** Comment ID of the handoff this one follows; none on the first handoff of the issue. */
   previous?: number;
-  /** How many `checks_failed` handoffs in a row led to this one; none otherwise. */
-  checks_failures?: number;
+  /** How many `checks_failed` or `merge_conflict` handoffs in a row led to this one; none otherwise. */
+  send_backs?: number;
 }
 
 export interface HandoffInput {
@@ -32,6 +32,8 @@ export interface HandoffInput {
   people?: readonly string[];
   /** The pull request whose checks failed; adds the `Checks failed` line. */
   checks?: { pr: number; head: string };
+  /** The pull request that no longer merges cleanly; adds the `Merge conflict` line. Not together with `checks`. */
+  conflict?: { pr: number; head: string };
   /** The step starts again after its job ended without a result; adds a line saying so. */
   restarted?: boolean;
   /**
@@ -62,8 +64,8 @@ export function writeHandoff(input: HandoffInput): string {
   if (state.head !== undefined && !/^[0-9a-f]{40}$/.test(state.head)) {
     throw new Error(`The head must be 40 lowercase hex characters, not ${show(state.head)}.`);
   }
-  if (state.checks_failures !== undefined && !(Number.isSafeInteger(state.checks_failures) && state.checks_failures >= 1)) {
-    throw new Error(`The checks failures must be a whole number of 1 or more, not ${show(state.checks_failures)}.`);
+  if (state.send_backs !== undefined && !(Number.isSafeInteger(state.send_backs) && state.send_backs >= 1)) {
+    throw new Error(`The send-backs must be a whole number of 1 or more, not ${show(state.send_backs)}.`);
   }
   if (input.checks !== undefined) {
     if (state.result_url === undefined) throw new Error("A checks line needs the result URL.");
@@ -72,6 +74,16 @@ export function writeHandoff(input: HandoffInput): string {
     }
     if (!/^[0-9a-f]{40}$/.test(input.checks.head)) {
       throw new Error(`The checks head must be 40 lowercase hex characters, not ${show(input.checks.head)}.`);
+    }
+  }
+  if (input.conflict !== undefined) {
+    if (input.checks !== undefined) throw new Error("A handoff can't have both a checks line and a merge conflict line.");
+    if (state.result_url === undefined) throw new Error("A merge conflict line needs the result URL.");
+    if (!Number.isSafeInteger(input.conflict.pr) || input.conflict.pr < 1) {
+      throw new Error(`The pull request must be a number above 0, not ${show(input.conflict.pr)}.`);
+    }
+    if (!/^[0-9a-f]{40}$/.test(input.conflict.head)) {
+      throw new Error(`The conflict head must be 40 lowercase hex characters, not ${show(input.conflict.head)}.`);
     }
   }
   if (state.result_url !== undefined && !state.result) {
@@ -91,6 +103,13 @@ export function writeHandoff(input: HandoffInput): string {
   }
   if (input.checks !== undefined) {
     out.splice(out.length - 1, 0, `Checks failed on #${input.checks.pr} at commit ${input.checks.head.slice(0, 7)}.`);
+  }
+  if (input.conflict !== undefined) {
+    out.splice(
+      out.length - 1,
+      0,
+      `Merge conflict on #${input.conflict.pr} at commit ${input.conflict.head.slice(0, 7)}: it no longer merges cleanly with its base branch. Merge it in, resolve the conflict and push.`,
+    );
   }
   if (state.answer_url !== undefined) {
     if (state.result_url === undefined) throw new Error("An answer URL needs the result URL.");
@@ -116,7 +135,7 @@ function stateJson(state: HandoffState): Record<string, unknown> {
   if (state.head !== undefined) json.head = state.head;
   if (state.answer_url !== undefined) json.answer_url = state.answer_url;
   if (state.previous !== undefined) json.previous = state.previous;
-  if (state.checks_failures !== undefined) json.checks_failures = state.checks_failures;
+  if (state.send_backs !== undefined) json.send_backs = state.send_backs;
   return json;
 }
 
@@ -146,11 +165,13 @@ export function readHandoffState(text: string, workflow: Workflow): HandoffState
   if (o.previous !== undefined && (typeof o.previous !== "number" || !Number.isSafeInteger(o.previous) || o.previous < 1)) {
     return undefined;
   }
-  if (o.checks_failures !== undefined && (typeof o.checks_failures !== "number" || !Number.isSafeInteger(o.checks_failures) || o.checks_failures < 1)) {
+  // `checks_failures` is the old name of `send_backs`, read so that issues already in a checks loop keep their count.
+  const sendBacks = o.send_backs ?? o.checks_failures;
+  if (sendBacks !== undefined && (typeof sendBacks !== "number" || !Number.isSafeInteger(sendBacks) || sendBacks < 1)) {
     return undefined;
   }
   const state: HandoffState = { step: o.step, round: o.round };
-  if (o.checks_failures !== undefined) state.checks_failures = o.checks_failures;
+  if (sendBacks !== undefined) state.send_backs = sendBacks;
   if (o.previous !== undefined) state.previous = o.previous;
   if (o.result_url !== undefined) state.result_url = o.result_url as string;
   if (o.result !== undefined) state.result = o.result as string;

@@ -17,7 +17,8 @@
 #                   Removing the label is the person's approval to go on.
 #   merge_conflict  The pull request no longer merges cleanly with the default branch. Back to the agent step
 #                   that last pushed to the pull request, to merge the default branch in and resolve the
-#                   conflict.
+#                   conflict. Failed checks and merge conflicts count together: after `checks.max_rounds` in
+#                   centaur.yaml send-backs in a row, the issue pauses.
 #   checks_failed   The repository's required checks failed on the pull request. Back to the agent step that
 #                   last pushed to the pull request; after `checks.max_rounds` in centaur.yaml, limit_reached.
 #
@@ -25,8 +26,8 @@
 # and Centaur closes the issue. No other step can use these names.
 #
 # Built-in rules:
-#   - While the issue has an open pull request, the step after an agent's starts only once the required checks have
-#     passed. If they take longer than `checks.max_wait` in centaur.yaml, the issue pauses.
+#   - While the issue has an open pull request, the step after an agent's starts only once the pull request merges
+#     cleanly and the required checks have passed. If they take longer than `checks.max_wait` in centaur.yaml, the issue pauses.
 #   - During a person's step, merging the pull request is the step's result that leads to closed_completed, and a
 #     review requesting changes is its result that leads back.
 #   - Centaur follows only the branch `centaur/issue-<number>` and its pull request, whoever opened it.

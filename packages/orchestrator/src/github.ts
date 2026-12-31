@@ -94,6 +94,8 @@ export interface GitHubClient {
   closeIssue(issue: number, reason: "completed" | "not_planned"): Promise<void>;
   /** The most recently created pull request whose head is `branch` in this repository; `undefined` if none. */
   findPullRequest(branch: string): Promise<PullRequestInfo | undefined>;
+  /** Whether the pull request merges cleanly into its base, as GitHub reports it now. `unknown`: GitHub is still computing. */
+  getMergeable(pr: number): Promise<{ mergeable: "clean" | "conflicting" | "unknown"; head: string }>;
   /** Combines all check runs and commit statuses on the commit (not only required ones). */
   getChecks(sha: string): Promise<ChecksResult>;
   /** Numbers of the open issues with the label, ascending. Pull requests are left out. */
@@ -286,6 +288,18 @@ export function createGitHubClient(options: GitHubClientOptions): GitHubClient {
       const commit = (await (await request("GET", `${API}${repo}/commits/${pr.head.sha}`)).json()) as { author?: { login?: string } | null };
       const state = pr.merged_at ? "merged" : pr.state === "open" ? "open" : "closed";
       return { number: pr.number, state, head: pr.head.sha, headAuthor: commit.author?.login ?? "" };
+    },
+    async getMergeable(pr) {
+      assertId("pull request", pr);
+      const body = (await (await request("GET", `${API}${repo}/pulls/${pr}`)).json()) as {
+        mergeable?: boolean | null;
+        mergeable_state?: string;
+        head: { sha: string };
+      };
+      assertSha(body.head?.sha);
+      const mergeable =
+        body.mergeable === null || body.mergeable === undefined || body.mergeable_state === "unknown" ? "unknown" : body.mergeable === false ? "conflicting" : "clean";
+      return { mergeable, head: body.head.sha };
     },
     async listOpenIssuesWithLabel(label) {
       if (typeof label !== "string" || label === "" || label.length > 100) throw new Error("label must be 1 to 100 characters");

@@ -51,6 +51,15 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
     checks: "none" as ChecksResult,
     checkReads: 0,
     async getChecks() { f.checkReads++; return f.checks; },
+    mergeable: "clean" as "clean" | "conflicting" | "unknown",
+    mergeHead: undefined as string | undefined,
+    mergeReads: 0,
+    mergeFails: false,
+    async getMergeable() {
+      f.mergeReads++;
+      if (f.mergeFails) throw new Error("boom");
+      return { mergeable: f.mergeable, head: f.mergeHead ?? f.pr!.head };
+    },
     async listOpenIssuesWithLabel(): Promise<number[]> { return []; },
     async listClosedIssuesSince() { return []; },
   };
@@ -264,11 +273,11 @@ describe("runPass", () => {
         c.checks = result;
         expect(await runPass(c, at("2026-01-01T00:05:01Z"), issue)).toMatchObject({ outcome: "handoff" });
         expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "agent_review", head: B });
-        expect(stateOf(c.comments.at(-1)!.body).checks_failures).toBeUndefined();
+        expect(stateOf(c.comments.at(-1)!.body).send_backs).toBeUndefined();
       }
     });
 
-    test("failed: sends the work back to last_push with checks_failed and checks_failures 1", async () => {
+    test("failed: sends the work back to last_push with checks_failed and send_backs 1", async () => {
       const c = fake(buildDone());
       c.pr = pr(B);
       c.checks = "failed";
@@ -276,7 +285,7 @@ describe("runPass", () => {
       expect(r).toMatchObject({ outcome: "checks_failed", commentId: 1000 });
       const body = c.comments.at(-1)!.body;
       expect(stateOf(body)).toEqual({
-        step: "build", round: 1, result_url: "u11", result: "checks_failed", last_push: "build", head: B, previous: 10, checks_failures: 1,
+        step: "build", round: 1, result_url: "u11", result: "checks_failed", last_push: "build", head: B, previous: 10, send_backs: 1,
       });
       expect(body).toContain("Accepted: [/checks_failed](u11)\nChecks failed on #5 at commit bbbbbbb.");
       // the second start of `build`, while the state's loop round stays 1
@@ -292,17 +301,17 @@ describe("runPass", () => {
       c.pr = pr(A);
       c.checks = "failed";
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
-      expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "build", round: 2, last_push: "build", checks_failures: 1 });
+      expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "build", round: 2, last_push: "build", send_backs: 1 });
     });
 
     test("failures in a row count up; the 4th with max_rounds 3 pauses once", async () => {
-      const c = fake(buildDone({ result: "checks_failed", result_url: "u1", checks_failures: 2 }));
+      const c = fake(buildDone({ result: "checks_failed", result_url: "u1", send_backs: 2 }));
       c.pr = pr(B);
       c.checks = "failed";
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
-      expect(stateOf(c.comments.at(-1)!.body).checks_failures).toBe(3);
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBe(3);
 
-      const d = fake(buildDone({ result: "checks_failed", result_url: "u1", checks_failures: 3 }));
+      const d = fake(buildDone({ result: "checks_failed", result_url: "u1", send_backs: 3 }));
       d.pr = pr(B);
       d.checks = "failed";
       expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
@@ -315,12 +324,12 @@ describe("runPass", () => {
       expect(d.comments).toHaveLength(3);
     });
 
-    test("any other handoff leaves checks_failures out", async () => {
-      const c = fake(buildDone({ result: "checks_failed", result_url: "u1", checks_failures: 2 }));
+    test("any other handoff leaves send_backs out", async () => {
+      const c = fake(buildDone({ result: "checks_failed", result_url: "u1", send_backs: 2 }));
       c.pr = pr(B);
       c.checks = "passed";
       expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
-      expect(stateOf(c.comments.at(-1)!.body).checks_failures).toBeUndefined();
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBeUndefined();
     });
 
     test("failed without last_push: pauses once with a comment", async () => {
@@ -385,6 +394,203 @@ describe("runPass", () => {
       person.checks = "failed";
       expect(await runPass(person, ctx, issue)).toMatchObject({ outcome: "closed" });
       expect(person.checkReads).toBe(0);
+    });
+  });
+
+  describe("merge state", () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    const pr = (head = B, state: PullRequestInfo["state"] = "open", headAuthor = BOT): PullRequestInfo => ({ number: 5, state, head, headAuthor });
+    const at = (iso: string): PassContext => ({ ...ctx, now: () => new Date(iso) });
+    const buildDone = (state: Partial<HandoffState> = {}) => [
+      handoff(10, { step: "build", round: 1, last_push: "build", head: A, ...state }),
+      agent(11, "Developer", "build", "/pr_ready", code(10)),
+    ];
+    const stateOf = (body: string) => readHandoffState(readSignedHandoff(key, repo, issue, body)!, workflow)!;
+    const conflicting = (comments: GitHubComment[]) => {
+      const c = fake(comments);
+      c.pr = pr(B);
+      c.mergeable = "conflicting";
+      return c;
+    };
+
+    test("a conflict sends the work back to last_push with merge_conflict (AC-1, AC-2)", async () => {
+      const c = conflicting(buildDone());
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "merge_conflict", commentId: 1000 });
+      const body = c.comments.at(-1)!.body;
+      expect(stateOf(body)).toEqual({
+        step: "build", round: 1, result_url: "u11", result: "merge_conflict", last_push: "build", head: B, previous: 10, send_backs: 1,
+      });
+      expect(body).toContain("Accepted: [/merge_conflict](u11)\nMerge conflict on #5 at commit bbbbbbb");
+      expect(body).toContain("Step `build` starts (round 2):");
+      expect(c.checkReads).toBe(0); // assumption 3: the conflict comes before the checks
+    });
+
+    test("from a later agent step it goes back to the step that last pushed, and starts its job", async () => {
+      const c = conflicting([
+        handoff(10, { step: "agent_review", round: 2, last_push: "build", head: A }),
+        agent(11, "Reviewer", "agent_review", "/review_passed", code(10)),
+      ]);
+      c.checks = "failed";
+      c.pr = pr(A);
+      const ensured: unknown[] = [];
+      const j = { ensureJob: async (i: unknown) => { ensured.push(i); return "started" as const; }, jobStatus: async () => ({ state: "running" as const }), renewToken: async () => "fresh" as const, stopJobs: async () => [] as string[] };
+      expect(await runPass(c, { ...ctx, jobs: j }, issue)).toMatchObject({ outcome: "merge_conflict" });
+      expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "build", round: 2, last_push: "build", send_backs: 1 });
+      expect(ensured).toHaveLength(1);
+      expect(ensured[0]).toMatchObject({ step: "build", handoffId: 1000 });
+    });
+
+    test("unknown waits and posts nothing; the conflict is acted on once reported (AC-3)", async () => {
+      const c = conflicting(buildDone());
+      c.mergeable = "unknown";
+      expect(await runPass(c, at("2026-01-01T06:00:00Z"), issue)).toMatchObject({ outcome: "merge_pending" });
+      expect(c.comments).toHaveLength(2);
+      expect(c.checkReads).toBe(0);
+      c.mergeable = "conflicting";
+      expect(await runPass(c, at("2026-01-01T06:00:00Z"), issue)).toMatchObject({ outcome: "merge_conflict" });
+    });
+
+    test("an answer for another head waits (AC-3)", async () => {
+      const c = conflicting(buildDone());
+      c.mergeHead = A;
+      expect(await runPass(c, at("2026-01-01T01:00:00Z"), issue)).toMatchObject({ outcome: "merge_pending" });
+      expect(c.comments).toHaveLength(2);
+    });
+
+    test("unknown past max_wait pauses once", async () => {
+      const c = conflicting(buildDone());
+      c.mergeable = "unknown";
+      expect(await runPass(c, at("2026-01-01T06:00:01Z"), issue)).toMatchObject({ outcome: "merge_timeout" });
+      expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
+      expect(c.comments).toHaveLength(3);
+      expect(c.comments[2]!.body).toContain("<!-- centaur-merge-stop: 11 -->");
+      c.labels = c.labels.filter((l) => l !== "centaur:paused");
+      expect(await runPass(c, at("2026-01-02T00:00:00Z"), issue)).toMatchObject({ outcome: "merge_timeout" });
+      expect(c.comments).toHaveLength(3);
+    });
+
+    test("clean: never sent back; the checks run and the work moves on, without send_backs (AC-3, AC-7)", async () => {
+      const c = fake(buildDone({ result: "merge_conflict", result_url: "u1", send_backs: 2 }));
+      c.pr = pr(B);
+      c.checks = "passed";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+      expect(c.mergeReads).toBe(1);
+      expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "agent_review" });
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBeUndefined();
+    });
+
+    test("a running job is not asked about; a need_input result neither (AC-4)", async () => {
+      const running = conflicting([handoff(10, { step: "build", round: 1, last_push: "build", head: A })]);
+      const j = { ensureJob: async () => "exists" as const, jobStatus: async () => ({ state: "running" as const }), renewToken: async () => "fresh" as const, stopJobs: async () => [] as string[] };
+      expect(await runPass(running, { ...ctx, jobs: j }, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+      expect(running.mergeReads).toBe(0);
+      const asking = conflicting([handoff(10, { step: "build", round: 1, last_push: "build", head: A }), agent(11, "Developer", "build", "/need_input", code(10))]);
+      expect(await runPass(asking, ctx, issue)).toMatchObject({ outcome: "need_input_asked" });
+      expect(asking.mergeReads).toBe(0);
+    });
+
+    test("the limit is shared with failed checks and pauses once (AC-5)", async () => {
+      const c = conflicting(buildDone({ result: "checks_failed", result_url: "u1", send_backs: 2 }));
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "merge_conflict" });
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBe(3);
+
+      const d = conflicting(buildDone({ result: "merge_conflict", result_url: "u1", send_backs: 3 }));
+      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "merge_limit" });
+      expect(builtIn(d.labels)).toEqual(["centaur:paused"]);
+      expect(d.comments).toHaveLength(3);
+      expect(d.comments[2]!.body).toContain("<!-- centaur-merge-limit: 11 -->");
+      expect(d.comments[2]!.body).toContain("still doesn't merge cleanly");
+      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
+
+      const e = fake(buildDone({ result: "merge_conflict", result_url: "u1", send_backs: 3 }));
+      e.pr = pr(B);
+      e.checks = "failed";
+      expect(await runPass(e, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
+    });
+
+    test("without last_push: pauses once, no handoff (AC-6)", async () => {
+      const c = conflicting([handoff(10, { step: "build", round: 1 }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+      c.pr = pr(A, "open", "maya");
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "paused" });
+      expect(builtIn(c.labels)).toEqual(["centaur:paused"]);
+      expect(c.comments).toHaveLength(3);
+      expect(c.comments[2]!.body).toContain("no agent step has pushed");
+      c.labels = c.labels.filter((l) => l !== "centaur:paused");
+      await runPass(c, ctx, issue);
+      expect(c.comments).toHaveLength(3);
+    });
+
+    test("a push that still conflicts counts up; a person's resume after merge_limit starts again at 1 (AC-7)", async () => {
+      const c = conflicting(buildDone({ result: "merge_conflict", result_url: "u1", send_backs: 1 }));
+      await runPass(c, ctx, issue);
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBe(2);
+
+      const d = conflicting(buildDone({ result: "merge_conflict", result_url: "u1", send_backs: 3 }));
+      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "merge_limit" });
+      d.labels = d.labels.filter((l) => l !== "centaur:paused");
+      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "merge_conflict" });
+      expect(stateOf(d.comments.at(-1)!.body)).toMatchObject({ step: "build", send_backs: 1 });
+    });
+
+    test("removing the pause after merge_timeout keeps the count (TQ2a)", async () => {
+      const c = conflicting(buildDone({ result: "merge_conflict", result_url: "u1", send_backs: 3 }));
+      c.mergeable = "unknown";
+      expect(await runPass(c, at("2026-01-01T06:00:01Z"), issue)).toMatchObject({ outcome: "merge_timeout" });
+      c.labels = c.labels.filter((l) => l !== "centaur:paused");
+      c.mergeable = "conflicting";
+      expect(await runPass(c, at("2026-01-01T06:00:02Z"), issue)).toMatchObject({ outcome: "merge_limit" });
+    });
+
+    test("person steps, closed and merged PRs, and no PR are not read (AC-8)", async () => {
+      const person = conflicting([handoff(10, { step: "maintainer_review", round: 1, last_push: "build", head: A }), human(11, "maya", "/changes_requested")]);
+      expect(await runPass(person, ctx, issue)).toMatchObject({ outcome: "handoff" });
+      expect(person.mergeReads).toBe(0);
+      for (const state of ["closed", "merged"] as const) {
+        const c = conflicting(buildDone());
+        c.pr = pr(B, state);
+        expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+        expect(c.mergeReads).toBe(0);
+      }
+      const none = conflicting(buildDone());
+      none.pr = undefined;
+      none.mergeFails = true;
+      expect(await runPass(none, ctx, issue)).toMatchObject({ outcome: "handoff" });
+      const paused = conflicting(buildDone());
+      paused.labels.push("centaur:paused");
+      expect(await runPass(paused, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
+      expect(paused.mergeReads).toBe(0);
+    });
+
+    test("the same conflict is not sent back twice (AC-9)", async () => {
+      const c = conflicting(buildDone());
+      await runPass(c, ctx, issue);
+      const reads = c.mergeReads;
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "no_result" });
+      expect(c.comments).toHaveLength(3);
+      expect(c.mergeReads).toBe(reads);
+    });
+
+    test("a failing mergeability call posts and pauses nothing; the next pass retries (AC-10)", async () => {
+      const c = conflicting(buildDone());
+      c.mergeFails = true;
+      await expect(runPass(c, ctx, issue)).rejects.toThrow("boom");
+      expect(c.comments).toHaveLength(2);
+      expect(builtIn(c.labels)).toEqual([]);
+      c.mergeFails = false;
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "merge_conflict" });
+    });
+
+    test("a restarted merge_conflict step repeats the conflict line", async () => {
+      const state: HandoffState = { step: "build", round: 1, result_url: "u9", result: "merge_conflict", last_push: "build", head: B, send_backs: 1 };
+      const c = fake([handoff(10, state), { id: 12, url: "u12", author: ORCH, isApp: true, createdAt: T0, body: "🧭 Centaur · paused\n\nnote\n\n<!-- centaur-job-ended: 10 -->" }]);
+      c.pr = pr(B);
+      const j = { ensureJob: async () => "started" as const, jobStatus: async () => ({ state: "missing" as const }), renewToken: async () => "fresh" as const, stopJobs: async () => [] as string[] };
+      expect(await runPass(c, { ...ctx, jobs: j }, issue)).toMatchObject({ outcome: "handoff" });
+      const body = c.comments.at(-1)!.body;
+      expect(body).toContain("Merge conflict on #5 at commit bbbbbbb");
+      expect(body).toContain("The job ended without a result");
+      expect(stateOf(body)).toMatchObject({ result: "merge_conflict", send_backs: 1 });
     });
   });
 

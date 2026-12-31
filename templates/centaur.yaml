@@ -25,7 +25,7 @@ defaults:
 # The required checks on a pull request. Beyond either limit, the issue pauses for a person.
 checks:
   max_wait: 6h             # how long to wait for the checks to finish
-  max_rounds: 3            # how many times in a row failed checks go back to the agent
+  max_rounds: 3            # how many times in a row failed checks or merge conflicts go back to the agent
 
 # Hosts agents can reach besides GitHub and the AI proxy.
 egress:

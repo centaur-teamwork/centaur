@@ -58,6 +58,10 @@ export type Outcome =
   | { outcome: "checks_timeout" }
   | { outcome: "checks_limit" }
   | { outcome: "checks_failed"; commentId: number }
+  | { outcome: "merge_pending" }
+  | { outcome: "merge_timeout" }
+  | { outcome: "merge_limit" }
+  | { outcome: "merge_conflict"; commentId: number }
   | { outcome: "need_input_asked" }
   | { outcome: "need_input_waiting" }
   | { outcome: "need_input_answered"; commentId: number };
@@ -83,6 +87,9 @@ const brokenLine = "<!-- centaur-broken-chain -->";
 /** How long after a result "no checks" is read as "not registered yet" rather than "no CI". */
 const CHECKS_GRACE_MS = 5 * 60 * 1000;
 const checksStopLine = (id: number) => `<!-- centaur-checks-stop: ${id} -->`;
+const mergeStopLine = (id: number) => `<!-- centaur-merge-stop: ${id} -->`;
+/** The pause after too many send-backs in a row: only this one starts the count again when a person resumes. */
+const mergeLimitLine = (id: number) => `<!-- centaur-merge-limit: ${id} -->`;
 /** How long after a job completes without a result the result may still show up in GitHub's lists. */
 const RESULT_GRACE_MS = 2 * 60 * 1000;
 const hasLine = (c: IssueComment, line: string) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === line);
@@ -216,7 +223,7 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
    * The one place that posts a handoff. Adds the label of the new step before posting (a failure then leaves the old
    * label in place, so the issue isn't taken for parked) and removes the label of the step `from` after.
    */
-  const postHandoff = async (state: HandoffState, from: string | undefined, extra: { checks?: { pr: number; head: string }; restarted?: boolean } = {}): Promise<{ id: number; url: string }> => {
+  const postHandoff = async (state: HandoffState, from: string | undefined, extra: { checks?: { pr: number; head: string }; conflict?: { pr: number; head: string }; restarted?: boolean } = {}): Promise<{ id: number; url: string }> => {
     const roleName = context.workflow.steps[state.step]!.role;
     if (!Object.hasOwn(context.roles, roleName)) throw new Error(`Unknown role ${show(roleName)} for step ${show(state.step)}.`);
     const people = Object.hasOwn(context.people, roleName) ? context.people[roleName]! : [];
@@ -326,10 +333,11 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
       if (comments.slice(at + 1).some((c) => hasLine(c, endedLine))) {
         // The job ended, a person removed the pause: the same step starts again with fresh limits.
         const state: HandoffState = { ...latest.state, previous: latest.commentId };
-        const checks = state.result === "checks_failed" && state.head !== undefined ? await client.findPullRequest(`centaur/issue-${issue}`) : undefined;
+        const sentBack = (state.result === "checks_failed" || state.result === "merge_conflict") && state.head !== undefined ? await client.findPullRequest(`centaur/issue-${issue}`) : undefined;
+        const line = sentBack !== undefined ? { pr: sentBack.number, head: state.head! } : undefined;
         const posted = await postHandoff(state, latest.state.step, {
           restarted: true,
-          ...(checks !== undefined ? { checks: { pr: checks.number, head: state.head! } } : {}),
+          ...(line !== undefined ? (state.result === "checks_failed" ? { checks: line } : { conflict: line }) : {}),
         });
         await moveOn(posted.id, state);
         return done({ outcome: "handoff", commentId: posted.id });
@@ -397,10 +405,9 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
   }
 
   /** Pauses the issue and posts \`text\` once for this accepted result. */
-  const stop = async (text: string): Promise<void> => {
+  const stop = async (text: string, line = checksStopLine(accepted.commentId)): Promise<void> => {
     await client.addLabel(issue, PAUSED_LABEL);
     await stopAll();
-    const line = checksStopLine(accepted.commentId);
     if (comments.some((c) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === line))) return;
     await client.postComment(issue, `🧭 Centaur · paused\n\n${text}\n\n${line}`);
   };
@@ -429,12 +436,55 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
     ? context.roles[context.workflow.steps[current.step]!.role]!
     : undefined;
   const pr = currentRole?.kind === "ai" ? tracked.pr : undefined;
-  let failedChecks: { pr: number; head: string } | undefined;
   if (pr !== undefined && pr.state === "open") {
-    const result = await client.getChecks(pr.head);
     const created = comments.find((c) => c.id === accepted.commentId)!.createdAt;
     const now = (context.now ?? (() => new Date()))().getTime();
     const age = now - new Date(created).getTime();
+    // The merge state comes first: CI doesn't run on a conflicting pull request, and resolving it runs the checks again.
+    const merge = await client.getMergeable(pr.number);
+    const mergeStop = mergeStopLine(accepted.commentId);
+    if (merge.mergeable === "unknown" || merge.head !== pr.head) {
+      if (age <= durationMs(context.checks.maxWait)) return done({ outcome: "merge_pending" });
+      await stop(
+        `GitHub didn't report whether #${pr.number} merges cleanly within \`checks.max_wait\` (${context.checks.maxWait}) after \`/${accepted.name}\`. The issue is paused; a person decides what happens next.`,
+        mergeStop,
+      );
+      return done({ outcome: "merge_timeout" });
+    }
+    if (merge.mergeable === "conflicting") {
+      // A person removed the pause after a merge-conflict pause for this result: the count starts again.
+      const resumed = comments.some((c) => hasLine(c, mergeLimitLine(accepted.commentId)));
+      const sendBacks = (resumed ? 0 : (current.send_backs ?? 0)) + 1;
+      const lastPush = tracked.lastPush ?? current.last_push;
+      if (sendBacks > context.checks.maxRounds) {
+        await stop(
+          `#${pr.number} still doesn't merge cleanly after the work was sent back ${context.checks.maxRounds} times in a row (failed checks or merge conflicts). The issue is paused; a person decides what happens next.`,
+          mergeLimitLine(accepted.commentId),
+        );
+        return done({ outcome: "merge_limit" });
+      }
+      if (lastPush === undefined) {
+        await stop(
+          `#${pr.number} no longer merges cleanly, but no agent step has pushed to it, so there is no step to send it back to. The issue is paused; a person must look at it.`,
+          mergeStop,
+        );
+        return done({ outcome: "paused" });
+      }
+      const state: HandoffState = {
+        step: lastPush,
+        round: current.round,
+        result_url: accepted.url,
+        result: "merge_conflict",
+        last_push: lastPush,
+        head: pr.head,
+        previous: assessment.handoff.commentId,
+        send_backs: sendBacks,
+      };
+      const posted = await postHandoff(state, current.step, { conflict: { pr: pr.number, head: pr.head } });
+      await moveOn(posted.id, state);
+      return done({ outcome: "merge_conflict", commentId: posted.id });
+    }
+    const result = await client.getChecks(pr.head);
     // Right after a push CI may not have registered its runs yet: "none" counts as pending during the grace period.
     if (result === "pending" || (result === "none" && age <= CHECKS_GRACE_MS)) {
       if (age <= durationMs(context.checks.maxWait)) return done({ outcome: "checks_pending" });
@@ -442,7 +492,7 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
       return done({ outcome: "checks_timeout" });
     }
     if (result === "failed") {
-      const failures = (current.checks_failures ?? 0) + 1;
+      const failures = (current.send_backs ?? 0) + 1;
       const lastPush = tracked.lastPush ?? current.last_push;
       if (failures > context.checks.maxRounds) {
         await stop(`The checks failed ${context.checks.maxRounds} times in a row. The issue is paused; a person decides what happens next.`);
@@ -460,9 +510,9 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
         last_push: lastPush,
         head: pr.head,
         previous: assessment.handoff.commentId,
-        checks_failures: failures,
+        send_backs: failures,
       };
-      failedChecks = { pr: pr.number, head: pr.head };
+      const failedChecks = { pr: pr.number, head: pr.head };
       const posted = await postHandoff(state, current.step, { checks: failedChecks });
       await moveOn(posted.id, state);
       return done({ outcome: "checks_failed", commentId: posted.id });

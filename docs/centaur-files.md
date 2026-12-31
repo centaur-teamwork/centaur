@@ -30,7 +30,7 @@ steps:
 |---|---|---|
 | `version` | Yes | `1` |
 | `start` | Yes | The first step |
-| `steps.<step>` | Yes, at least one | A step. You choose its name, and it becomes the label `centaur:<step>` on issues in that step. |
+| `steps.<step>` | Yes, at least one | A step. You choose its name, and it becomes the label `centaur:<step>` on issues in that step (removed when the issue closes). |
 | `steps.<step>.role` | Yes | The role that plays the step |
 | `steps.<step>.results.<result>` | Yes, at least one | A way the step can end. You choose its name, and the role ends the step by commenting `/<result>`. |
 | `steps.<step>.results.<result>.next` | Yes | The next step, or `closed_completed` or `closed_not_planned` to end the workflow and close the issue |

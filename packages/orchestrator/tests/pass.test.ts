@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   jobCode, parseRole, parseWorkflow, readHandoffState, readSignedHandoff, runPass, signHandoff, writeHandoff,
 } from "../src/index.js";
+import { createClosedLabelCleanup } from "../src/index.js";
 import { BUILT_IN_LABELS, jobName, stepLabel } from "../src/index.js";
 import type { ChecksResult, PullRequestInfo, Permission, GitHubClient, GitHubComment, GitHubIssueEvent, HandoffState, JobStatus, PassContext } from "../src/index.js";
 
@@ -61,7 +62,8 @@ function fake(initial: GitHubComment[] = [], state: "open" | "closed" = "open", 
       return { mergeable: f.mergeable, head: f.mergeHead ?? f.pr!.head };
     },
     async listOpenIssuesWithLabel(): Promise<number[]> { return []; },
-    async listClosedIssuesSince() { return []; },
+    async listClosedIssuesSince() { return f.state === "closed" ? [{ number: issue, closedAt: T0, labels: [...f.labels] }] : []; },
+    async listClosedIssuesWithLabel(l: string) { return f.state === "closed" && f.labels.includes(l) ? [issue] : []; },
   };
   return f satisfies GitHubClient & object;
 }
@@ -1303,5 +1305,79 @@ describe("entry, step labels and parking", () => {
     expect(await runPass(b, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "closed" });
     const p = fake([handoff(10, { step: "build", round: 1 })], "open", ["centaur:paused"]);
     expect(await runPass(p, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "paused" });
+  });
+});
+
+describe("closed issues lose their labels after runPass closes them", () => {
+  const A = "a".repeat(40);
+  const stepLabels = Object.keys(workflow.steps).map((s) => stepLabel(s)!).filter((l) => l !== undefined);
+  const cleanup = () => createClosedLabelCleanup({ client: async () => c0!, now: () => new Date("2026-01-01T02:00:00Z"), log: () => {} });
+  let c0: ReturnType<typeof fake> | undefined;
+  const wfClose = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8").replace(/next: agent_review/, "next: closed_completed"));
+  const atCtx: PassContext = { ...ctx, now: () => new Date("2026-01-01T01:00:00Z") };
+  const stateOf = (c: ReturnType<typeof fake>) => readHandoffState(readSignedHandoff(key, repo, issue, c.comments.at(-1)!.body)!, workflow)!;
+
+  test("(a) a person's /pr_merged: closed completed, then no Centaur label; others kept", async () => {
+    const c = c0 = fake([handoff(10, { step: "maintainer_review", round: 1 }), human(11, "maya", "/pr_merged")], "open", ["bug", "centaur:misses"]);
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "closed", reason: "completed" });
+    c.labels.push("centaur:paused", "centaur:need-input"); // left on the issue by earlier parking
+    expect(c.labels).toContain("centaur:maintainer_review");
+    expect((await cleanup().runCycle(stepLabels)).cleaned).toEqual([issue]);
+    expect(c.labels.sort()).toEqual(["bug", "centaur:misses"]);
+  });
+
+  test("(b) /not_planned: closed not planned, then no step label", async () => {
+    const c = c0 = fake([handoff(10, { step: "requirements_review", round: 1 }), human(11, "alice", "/not_planned\nno")]);
+    await runPass(c, ctx, issue);
+    expect(c.closed).toBe("not_planned");
+    expect(c.labels).toContain("centaur:requirements_review");
+    await cleanup().runCycle(stepLabels);
+    expect(c.labels).toEqual([]);
+  });
+
+  test("(c) an agent step whose result closes, behind the merge-state check", async () => {
+    const c = c0 = fake([handoff(10, { step: "build", round: 1, last_push: "build", head: A }), agent(11, "Developer", "build", "/pr_ready", code(10))]);
+    c.pr = { number: 5, state: "open", head: A, headAuthor: BOT };
+    c.mergeable = "clean";
+    c.checks = "passed";
+    expect(await runPass(c, { ...atCtx, workflow: wfClose }, issue)).toMatchObject({ outcome: "closed" });
+    expect(c.state).toBe("closed");
+    expect(c.labels).toContain("centaur:build");
+    await cleanup().runCycle(stepLabels);
+    expect(c.labels).toEqual([]);
+  });
+
+  test("(d) the window path: a cycle ran before the close, the next one cleans", async () => {
+    const c = c0 = fake([handoff(10, { step: "maintainer_review", round: 1 }), human(11, "maya", "/pr_merged")]);
+    const k = cleanup();
+    expect((await k.runCycle(stepLabels)).cleaned).toEqual([]);
+    await runPass(c, ctx, issue);
+    expect(c.state).toBe("closed");
+    expect((await k.runCycle(stepLabels)).cleaned).toEqual([issue]);
+    expect(c.labels).toEqual([]);
+  });
+
+  test("AC-4: closed, cleaned, reopened; the start label restarts it", async () => {
+    const c = c0 = fake([handoff(10, { step: "build", round: 2 }), agent(11, "Developer", "build", "/pr_ready", code(10))], "closed", ["centaur:build"], { alice: "write" });
+    await cleanup().runCycle(stepLabels);
+    expect(c.labels).toEqual([]);
+    c.state = "open";
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "nothing", reason: "parked" });
+    c.labels = ["centaur:triage"];
+    c.events = [{ id: 5, event: "labeled", label: "centaur:triage", actor: "alice", createdAt: T0 }];
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+    expect(c.comments.at(-1)!.body).toContain("A person started the issue again.");
+    expect(stateOf(c)).toMatchObject({ step: "triage", round: 1 });
+  });
+
+  test("AC-4/A5: closed while paused, cleaned, reopened; the start label restarts it", async () => {
+    const c = c0 = fake([handoff(10, { step: "build", round: 1 })], "closed", ["centaur:paused"], { alice: "write" });
+    await cleanup().runCycle(stepLabels);
+    expect(c.labels).toEqual([]);
+    c.state = "open";
+    c.labels = ["centaur:triage"];
+    c.events = [{ id: 5, event: "labeled", label: "centaur:triage", actor: "alice", createdAt: T0 }];
+    expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+    expect(c.comments.at(-1)!.body).toContain("A person started the issue again.");
   });
 });

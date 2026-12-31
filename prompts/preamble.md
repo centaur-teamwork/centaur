@@ -26,6 +26,8 @@ it, and end with `/need_input`.
 - Use `git` and the GitHub CLI `gh`. Your GitHub token is in `/var/run/centaur/git-token`. Git is already set up
   to read it from there, so run `git` commands as usual. Run `gh` as
   `GH_TOKEN=$(cat /var/run/centaur/git-token) gh …`.
+- Git also commits as Centaur's agent. Don't set your own git name or email (no `git config user.*`, `--author` or
+  `GIT_AUTHOR_*`).
 - Work only on issue #{{issue}}, its pull request and the branch `{{branch}}`. Don't comment on, edit or
   label other issues or pull requests.
 - Never add, remove or change `centaur:*` labels. Centaur manages them.

@@ -9,6 +9,7 @@ const T = new URL("../../../templates/", import.meta.url);
 const workflow = parseWorkflow(readFileSync(new URL("workflow.yaml", T), "utf8"));
 const role = parseRole("developer", readFileSync(new URL("roles/developer.md", T), "utf8")) as AgentRole;
 const template = parseJobTemplate(readFileSync(new URL("../../../deploy/agent-job/job.yaml", import.meta.url), "utf8"));
+const GIT = { name: "bot[bot]", email: "1+bot[bot]@users.noreply.github.com" };
 const preamble = readFileSync(new URL("../../../prompts/preamble.md", import.meta.url), "utf8");
 const PEM = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string;
 const JOB_SECRET = "ab".repeat(32);
@@ -52,7 +53,7 @@ function make(opts: { existing?: boolean; failOn?: string; failToken?: boolean; 
   const k = fakeKube(opts.existing, opts.failOn);
   const g = fakeFetch(opts.failToken);
   const starter = createJobStarter({
-    kube: k.kube, template, image: "img:1", namespace: "centaur", appId: "123", privateKeyPem: PEM, jobKeySecret: JOB_SECRET,
+    kube: k.kube, template, image: "img:1", namespace: "centaur", appId: "123", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, gitIdentity: GIT,
     preamble, defaults: opts.defaults ?? {}, fetch: g.f, now: () => NOW,
   });
   return { ...k, ...g, starter };
@@ -93,7 +94,7 @@ describe("job starter", () => {
     const k = fakeKube(false, undefined, true);
     const g = fakeFetch();
     const mk = (kube: KubeClient) => createJobStarter({
-      kube, template, image: "img:1", namespace: "centaur", appId: "123", privateKeyPem: PEM, jobKeySecret: JOB_SECRET,
+      kube, template, image: "img:1", namespace: "centaur", appId: "123", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, gitIdentity: GIT,
       preamble, defaults: {}, fetch: g.f, now: () => NOW,
     });
     await expect(mk(k.kube).ensureJob(input)).rejects.toThrow(/set the Job as owner/);
@@ -194,7 +195,7 @@ describe("job starter", () => {
   test("a bad job-key secret fails at the job key step, naming no secret", async () => {
     const k = fakeKube();
     const g = fakeFetch();
-    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: "short", preamble, defaults: {}, fetch: g.f, now: () => NOW });
+    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: "short", gitIdentity: GIT, preamble, defaults: {}, fetch: g.f, now: () => NOW });
     const err = (await starter.ensureJob(input).catch((e: Error) => e)) as Error;
     expect(err.message).toMatch(/failed at "make the job key"/);
     expect(err.message).not.toContain("short\"");
@@ -212,7 +213,7 @@ describe("job starter", () => {
     const k = fakeKube();
     const g = fakeFetch();
     const lines: string[] = [];
-    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, fetch: g.f, dryRun: (l) => lines.push(l) });
+    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, gitIdentity: GIT, preamble, defaults: {}, fetch: g.f, dryRun: (l) => lines.push(l) });
     expect(await starter.ensureJob(input)).toBe("started");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^start job centaur-37-build-r1-/);
@@ -223,7 +224,7 @@ describe("job starter", () => {
   test("dry run with a handoff that isn't posted yet says so instead of failing", async () => {
     const lines: string[] = [];
     const k = fakeKube();
-    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, dryRun: (l) => lines.push(l) });
+    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, gitIdentity: GIT, preamble, defaults: {}, dryRun: (l) => lines.push(l) });
     expect(await starter.ensureJob({ ...input, handoffId: 0 })).toBe("started");
     expect(lines).toEqual([expect.stringMatching(/^start job for step build/)]);
     expect(k.calls).toEqual([]);
@@ -261,7 +262,7 @@ describe("token renewal", () => {
       return new Response(JSON.stringify({ token: NEW, expires_at: "2026-03-01T11:00:00Z" }), { status: 201 });
     }) as unknown as typeof fetch;
     const log: string[] = [];
-    const starter = createJobStarter({ kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, fetch: f, now: () => NOW, log: (l) => log.push(l) });
+    const starter = createJobStarter({ kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, gitIdentity: GIT, preamble, defaults: {}, fetch: f, now: () => NOW, log: (l) => log.push(l) });
     return { starter, events, patches, log };
   }
 
@@ -321,6 +322,23 @@ describe("token renewal", () => {
   });
 });
 
+describe("git identity", () => {
+  const gitEnv = (m: ReturnType<typeof make>) =>
+    ((m.created["job"] as KubeObject)["spec"] as any).template.spec.containers[0].env.filter((e: any) => e.name.startsWith("CENTAUR_GIT_"));
+  const expected = [{ name: "CENTAUR_GIT_NAME", value: GIT.name }, { name: "CENTAUR_GIT_EMAIL", value: GIT.email }];
+
+  test("a started job carries the configured name and email", async () => {
+    const m = make();
+    await m.starter.ensureJob(input);
+    expect(gitEnv(m)).toEqual(expected);
+  });
+  test("a retrospective job carries the same identity", async () => {
+    const m = make();
+    await m.starter.ensureRetrospective({ repository: "o/r", issue: 38, noteId: 5500123, prompt: "P", model: "m", runTime: "20m", spendUsd: 2 });
+    expect(gitEnv(m)).toEqual(expected);
+  });
+});
+
 describe("retrospective jobs", () => {
   const retro = { repository: "o/r", issue: 37, noteId: 5500123, prompt: "RETRO PROMPT", model: "claude-test", runTime: "20m", spendUsd: 2 };
 
@@ -359,7 +377,7 @@ describe("retrospective jobs", () => {
   test("a dry run says so and creates nothing", async () => {
     const k = fakeKube();
     const lines: string[] = [];
-    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, dryRun: (l) => lines.push(l) });
+    const starter = createJobStarter({ kube: k.kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, gitIdentity: GIT, preamble, defaults: {}, dryRun: (l) => lines.push(l) });
     await starter.ensureRetrospective(retro);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^start retrospective job centaur-37-retrospective-r1-/);
@@ -375,7 +393,7 @@ describe("retrospective jobs", () => {
     const k = fakeKube();
     const kube = { ...k.kube, listJobs: async (s: string) => { selectors.push(s); return jobs; } } as KubeClient;
     const log: string[] = [];
-    const starter = createJobStarter({ kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, preamble, defaults: {}, log: (l) => log.push(l) });
+    const starter = createJobStarter({ kube, template, image: "i", namespace: "centaur", appId: "1", privateKeyPem: PEM, jobKeySecret: JOB_SECRET, gitIdentity: GIT, preamble, defaults: {}, log: (l) => log.push(l) });
     expect(await starter.listRetrospectives()).toEqual([{ issue: 37, noteId: 99 }]);
     expect(selectors).toEqual(["app.kubernetes.io/managed-by=centaur,centaur-kind=retrospective"]);
     expect(log).toHaveLength(1);

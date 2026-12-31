@@ -26,9 +26,13 @@ filled in by Centaur when the job starts:
 renews the token. Git reads it because Centaur starts the container with these environment variables:
 
 ```sh
-GIT_CONFIG_COUNT=1
+GIT_CONFIG_COUNT=3
 GIT_CONFIG_KEY_0=credential.https://github.com.helper
 GIT_CONFIG_VALUE_0='!f() { test "$1" = get && echo username=x-access-token && echo "password=$(cat /var/run/centaur/git-token)"; }; f'
+GIT_CONFIG_KEY_1=user.name
+GIT_CONFIG_VALUE_1=<CENTAUR_GIT_NAME>
+GIT_CONFIG_KEY_2=user.email
+GIT_CONFIG_VALUE_2=<CENTAUR_GIT_EMAIL>
 ```
 
 **Which results count.** Agents read the whole issue, so the orchestrator makes clear which results are facts:

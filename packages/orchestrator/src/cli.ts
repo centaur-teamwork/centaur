@@ -72,6 +72,8 @@ Starting agent jobs (off unless CENTAUR_AGENT_IMAGE is set; then the others belo
   CENTAUR_AGENT_APP_ID        ID of the agent App
   CENTAUR_AGENT_KEY_FILE      path of the agent App's private key (PEM)
   CENTAUR_JOB_KEY_SECRET_FILE path of the AI proxy's job-key secret (hex or base64 text)
+  CENTAUR_GIT_NAME            git name of every agent commit, for example centaur-teamwork-agent[bot]
+  CENTAUR_GIT_EMAIL           git email of every agent commit: <bot user ID>+<agent bot login>@users.noreply.github.com
   CENTAUR_NAMESPACE           namespace for the jobs (default centaur)
   CENTAUR_KUBE_API            unset: the Kubernetes API in the cluster; otherwise its URL, for example http://127.0.0.1:8001 for kubectl proxy
 
@@ -100,6 +102,12 @@ async function buildJobStarter(
   const appId = need("CENTAUR_AGENT_APP_ID");
   const appKeyFile = need("CENTAUR_AGENT_KEY_FILE");
   const jobKeyFile = need("CENTAUR_JOB_KEY_SECRET_FILE");
+  const needText = (name: string): string => {
+    const v = env[name]?.trim();
+    if (v === undefined || v === "") throw new UserError(`${name} is required when CENTAUR_AGENT_IMAGE is set.`);
+    return v;
+  };
+  const gitIdentity = { name: needText("CENTAUR_GIT_NAME"), email: needText("CENTAUR_GIT_EMAIL") };
   const namespace = env["CENTAUR_NAMESPACE"] || "centaur";
   const kubeApi = env["CENTAUR_KUBE_API"];
   const privateKeyPem = Buffer.from(await io.readFile(appKeyFile)).toString("utf8");
@@ -116,6 +124,7 @@ async function buildJobStarter(
     privateKeyPem,
     jobKeySecret,
     preamble: config.preamble ?? defaultPreamble,
+    gitIdentity,
     defaults: config.settings.defaults.agent,
     ...(dry ? { dryRun: io.stdout } : {}),
   });

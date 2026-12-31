@@ -96,6 +96,8 @@ export interface JobStarterOptions {
   jobKeySecret: string;
   /** The preamble text with its placeholders. */
   preamble: string;
+  /** The git name and email of every commit an agent job makes. */
+  gitIdentity: { name: string; email: string };
   /** `defaults.agent` from centaur.yaml. */
   defaults: Settings["defaults"]["agent"];
   /** For GitHub; defaults to the real one. For tests. */
@@ -178,6 +180,8 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
         thinking: plan.thinking,
         runTime: plan.runTime,
         prompt: plan.prompt,
+        gitName: opts.gitIdentity.name,
+        gitEmail: opts.gitIdentity.email,
         ...(plan.statusBody !== undefined ? { statusBody: plan.statusBody } : {}),
         ...(input.kind !== undefined ? { kind: input.kind } : {}),
       };

@@ -16,6 +16,11 @@ data:
   CENTAUR_AGENT_APP_ID: "0"
   CENTAUR_ORCHESTRATOR_LOGIN: "your-orchestrator-app[bot]"
   CENTAUR_AGENT_LOGIN: "your-agent-app[bot]"
+  # CHANGE ME: the git identity of every agent commit: the agent App's bot login, and its noreply address
+  # <bot user ID>+<agent bot login>@users.noreply.github.com. Find the ID with
+  # gh api 'users/<app-slug>%5Bbot%5D' --jq .id
+  CENTAUR_GIT_NAME: "your-agent-app[bot]"
+  CENTAUR_GIT_EMAIL: "0+your-agent-app[bot]@users.noreply.github.com"
   # CHANGE ME if you use another image name. A Kustomize `images:` entry does NOT rewrite this value.
   CENTAUR_AGENT_IMAGE: "centaur-agent-job:dev"
   CENTAUR_NAMESPACE: "centaur"

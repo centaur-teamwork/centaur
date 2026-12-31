@@ -37,7 +37,7 @@ In order, when the container starts:
 | `CENTAUR_AI_PROXY_URL` | required: base URL of the AI proxy |
 | `CENTAUR_JOB_KEY` | required: the signed job key; Pi reads it from its environment |
 | `CENTAUR_THINKING` | optional: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |
-| `CENTAUR_GIT_NAME`, `CENTAUR_GIT_EMAIL` | optional: git's user name and email |
+| `CENTAUR_GIT_NAME`, `CENTAUR_GIT_EMAIL` | optional: git's user name and email. Centaur's job template sets them from the orchestrator's `CENTAUR_GIT_NAME` and `CENTAUR_GIT_EMAIL`; the job itself works without them |
 | `CENTAUR_STATUS_REPOSITORY`, `CENTAUR_STATUS_ISSUE`, `CENTAUR_STATUS_BODY` | optional, all three or none: the repository, the issue number and the text of the "in progress" status comment. If one is missing the comment is skipped (logged), and the job still runs. They are not passed on to Pi |
 | `CENTAUR_EGRESS_PROBE` | optional: `host:port` to probe instead of `1.1.1.1:443` |
 

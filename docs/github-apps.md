@@ -73,6 +73,9 @@ Do this twice, once for each App. Use a clear name, such as `<team>-centaur-orch
 8. In the left menu, click **Install App**, pick your account, choose **Only select repositories**, and select the
    repositories Centaur works on. Click **Install**.
 
+9. For the agent App, find its bot user ID with `gh api 'users/<app-slug>%5Bbot%5D' --jq .id` and note it. You need it
+   for `CENTAUR_GIT_EMAIL` (`<bot user ID>+<app-slug>[bot]@users.noreply.github.com`), see [Deploying](../deploy/README.md).
+
 Never put an App ID, an installation ID or a key in the repository or in an issue.
 
 See also [Architecture](architecture.md).

@@ -190,6 +190,8 @@ describe("cli: starting jobs", () => {
     CENTAUR_AGENT_APP_ID: "123",
     CENTAUR_AGENT_KEY_FILE: "/appkey",
     CENTAUR_JOB_KEY_SECRET_FILE: "/jks",
+    CENTAUR_GIT_NAME: "bot[bot]",
+    CENTAUR_GIT_EMAIL: "1+bot[bot]@users.noreply.github.com",
   };
   const APP_KEY = "-----BEGIN PRIVATE KEY-----\nSECRETAPPKEYBYTES\n-----END PRIVATE KEY-----\n";
   const JOB_SECRET = "cd".repeat(32);
@@ -241,7 +243,7 @@ describe("cli: starting jobs", () => {
     expect(h.seen.options!.namespace).toBe("team");
   });
 
-  test.each(["CENTAUR_JOB_TEMPLATE", "CENTAUR_AGENT_APP_ID", "CENTAUR_AGENT_KEY_FILE", "CENTAUR_JOB_KEY_SECRET_FILE"])("a missing %s is an error naming it", async (name) => {
+  test.each(["CENTAUR_JOB_TEMPLATE", "CENTAUR_AGENT_APP_ID", "CENTAUR_AGENT_KEY_FILE", "CENTAUR_JOB_KEY_SECRET_FILE", "CENTAUR_GIT_NAME", "CENTAUR_GIT_EMAIL"])("a missing %s is an error naming it", async (name) => {
     const h = harness();
     const c = fake(handoffComments());
     const r = await go(c, { ...jobEnv, [name]: undefined }, h);
@@ -250,9 +252,36 @@ describe("cli: starting jobs", () => {
     expect(c.writes).toBe(0);
   });
 
+  test.each(["CENTAUR_GIT_NAME", "CENTAUR_GIT_EMAIL"])("an empty or blank %s is an error naming it, and no starter is made", async (name) => {
+    for (const value of ["", "   "]) {
+      const h = harness();
+      const c = fake(handoffComments());
+      const r = await go(c, { ...jobEnv, [name]: value }, h);
+      expect(r.code).toBe(1);
+      expect(r.err.join("\n")).toContain(`${name} is required when CENTAUR_AGENT_IMAGE is set.`);
+      expect(h.seen.options).toBeUndefined();
+      expect(c.writes).toBe(0);
+    }
+  });
+
+  test("the git identity comes from the settings, trimmed; other values give other identities", async () => {
+    const h = harness();
+    await go(fake(handoffComments()), jobEnv, h);
+    expect(h.seen.options!.gitIdentity).toEqual({ name: "bot[bot]", email: "1+bot[bot]@users.noreply.github.com" });
+    const h2 = harness();
+    await go(fake(handoffComments()), { ...jobEnv, CENTAUR_GIT_NAME: " other[bot] ", CENTAUR_GIT_EMAIL: " 2+other[bot]@users.noreply.github.com\n" }, h2);
+    expect(h2.seen.options!.gitIdentity).toEqual({ name: "other[bot]", email: "2+other[bot]@users.noreply.github.com" });
+  });
+
+  test("jobs off: the git variables are not needed", async () => {
+    const h = harness();
+    const r = await go(fake(handoffComments()), { CENTAUR_GIT_NAME: "" }, h);
+    expect(r.code).toBe(0);
+  });
+
   test("the usage text lists the job variables", async () => {
     const r = await run(["bogus"], fake([]));
-    for (const n of ["CENTAUR_AGENT_IMAGE", "CENTAUR_JOB_TEMPLATE", "CENTAUR_AGENT_APP_ID", "CENTAUR_AGENT_KEY_FILE", "CENTAUR_JOB_KEY_SECRET_FILE", "CENTAUR_NAMESPACE", "CENTAUR_KUBE_API"]) {
+    for (const n of ["CENTAUR_AGENT_IMAGE", "CENTAUR_JOB_TEMPLATE", "CENTAUR_AGENT_APP_ID", "CENTAUR_AGENT_KEY_FILE", "CENTAUR_JOB_KEY_SECRET_FILE", "CENTAUR_GIT_NAME", "CENTAUR_GIT_EMAIL", "CENTAUR_NAMESPACE", "CENTAUR_KUBE_API"]) {
       expect(r.err.join("\n")).toContain(n);
     }
   });
@@ -341,7 +370,7 @@ describe("cli run", () => {
   });
 
   describe("retrospectives", () => {
-    const jobEnv = { CENTAUR_AGENT_IMAGE: "img:1", CENTAUR_JOB_TEMPLATE: "/tpl", CENTAUR_AGENT_APP_ID: "123", CENTAUR_AGENT_KEY_FILE: "/ak", CENTAUR_JOB_KEY_SECRET_FILE: "/jk" };
+    const jobEnv = { CENTAUR_AGENT_IMAGE: "img:1", CENTAUR_JOB_TEMPLATE: "/tpl", CENTAUR_AGENT_APP_ID: "123", CENTAUR_AGENT_KEY_FILE: "/ak", CENTAUR_JOB_KEY_SECRET_FILE: "/jk", CENTAUR_GIT_NAME: "bot[bot]", CENTAUR_GIT_EMAIL: "1+bot[bot]@users.noreply.github.com" };
     const texts: Record<string, string> = {
       "/orch.pem": orchKey,
       "/ak": "-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n",
@@ -559,7 +588,7 @@ describe("cli: config from GitHub (no --config)", () => {
   test("AC-7: a custom preamble from the repository reaches the job starter", async () => {
     const files = { ...templateFiles(), ".centaur/centaur.yaml": templateFiles()[".centaur/centaur.yaml"]! + "\npreamble:\n  custom: true\n  file: docs/own.md\n", "docs/own.md": "OWN PREAMBLE" };
     let preamble: string | undefined;
-    const env = { CENTAUR_AGENT_IMAGE: "img:1", CENTAUR_JOB_TEMPLATE: "/tpl", CENTAUR_AGENT_APP_ID: "1", CENTAUR_AGENT_KEY_FILE: "/ak", CENTAUR_JOB_KEY_SECRET_FILE: "/jk" };
+    const env = { CENTAUR_AGENT_IMAGE: "img:1", CENTAUR_JOB_TEMPLATE: "/tpl", CENTAUR_AGENT_APP_ID: "1", CENTAUR_AGENT_KEY_FILE: "/ak", CENTAUR_JOB_KEY_SECRET_FILE: "/jk", CENTAUR_GIT_NAME: "bot[bot]", CENTAUR_GIT_EMAIL: "1+bot[bot]@users.noreply.github.com" };
     const tpl = readFileSync(new URL("../../../deploy/agent-job/job.yaml", import.meta.url), "utf8");
     const texts: Record<string, string> = { "/ak": "-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n", "/jk": "cd".repeat(32), "/tpl": tpl };
     const res = await run(passArgs(), fake(handoffComments()), env, key, {

@@ -20,6 +20,8 @@ const input: JobInput = {
   prompt: "SECRET-PROMPT-TEXT",
   jobKey: "SECRET-JOB-KEY",
   gitToken: "SECRET-GIT-TOKEN",
+  gitName: "bot[bot]",
+  gitEmail: "1+bot[bot]@users.noreply.github.com",
 };
 
 const get = (o: unknown, ...path: (string | number)[]): any => path.reduce((a: any, k) => a?.[k], o);
@@ -36,6 +38,21 @@ describe("parseJobTemplate", () => {
   test("names a missing placeholder", () => {
     expect(() => parseJobTemplate(TEXT.replace('"${GITHUB_TOKEN_SECRET}"', "fixed"))).toThrow(/GITHUB_TOKEN_SECRET/);
     expect(() => parseJobTemplate(TEXT.replaceAll('"${MODEL}"', "m"))).toThrow(/MODEL/);
+  });
+  test("names a missing git placeholder", () => {
+    expect(() => parseJobTemplate(TEXT.replace('"${GIT_EMAIL}"', "fixed"))).toThrow(/Job template is missing placeholders: \$\{GIT_EMAIL\}\./);
+    expect(() => parseJobTemplate(TEXT.replace('"${GIT_NAME}"', "fixed"))).toThrow(/GIT_NAME/);
+  });
+  test("a job gets the same git identity whatever the issue, step or kind", () => {
+    const envOf = (i: JobInput) => get(jobResources(template, i).job, "spec", "template", "spec", "containers", 0, "env").filter((e: any) => e.name.startsWith("CENTAUR_GIT_"));
+    const expected = [{ name: "CENTAUR_GIT_NAME", value: "bot[bot]" }, { name: "CENTAUR_GIT_EMAIL", value: "1+bot[bot]@users.noreply.github.com" }];
+    expect(envOf(input)).toEqual(expected);
+    expect(envOf({ ...input, issue: 999, step: "review", round: 3 })).toEqual(expected);
+    expect(envOf({ ...input, step: "retrospective", kind: "retrospective" })).toEqual(expected);
+  });
+  test("an empty git name or email is refused, naming the field", () => {
+    expect(() => jobResources(template, { ...input, gitName: "" })).toThrow(/gitName/);
+    expect(() => jobResources(template, { ...input, gitEmail: "  " })).toThrow(/gitEmail/);
   });
   test("THINKING is optional", () => {
     expect(() => parseJobTemplate(TEXT.replace('"${THINKING}"', '""'))).not.toThrow();

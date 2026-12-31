@@ -96,7 +96,12 @@ allowed hosts in `egress-proxy/configmap.yaml`.
 
 Before applying, edit `orchestrator/configmap.yaml` (or patch it in an overlay): `CENTAUR_REPOSITORY` (`owner/name`),
 the two App IDs and bot logins, and `CENTAUR_AGENT_IMAGE` if you use another image name (a Kustomize `images:` entry does
-not rewrite it). Then set the API server's address and port in `orchestrator/network-policy.yaml`, in place or with a
+not rewrite it). Also set the git identity of every agent commit: `CENTAUR_GIT_NAME` (the agent App's bot login, for
+example `my-team-centaur-agent[bot]`) and `CENTAUR_GIT_EMAIL`, in the form
+`<bot user ID>+<agent bot login>@users.noreply.github.com`. GitHub links a commit to the agent bot only with this
+email. Find the bot user ID with `gh api 'users/<app-slug>%5Bbot%5D' --jq .id`. Both are required: without them the
+orchestrator stops at startup and names the missing setting. **Upgrading:** add both keys to your configmap before you
+roll out a version with this change. Then set the API server's address and port in `orchestrator/network-policy.yaml`, in place or with a
 Kustomize JSON patch on the policy `orchestrator`:
 
 ```sh

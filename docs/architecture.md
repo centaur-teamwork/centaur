@@ -154,7 +154,9 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   unless `CENTAUR_AGENT_IMAGE` is set; then these are also required, and a missing one is an error naming it:
   `CENTAUR_JOB_TEMPLATE` (path of the job template, for example `deploy/agent-job/job.yaml`),
   `CENTAUR_AGENT_APP_ID` and `CENTAUR_AGENT_KEY_FILE` (the agent App's ID and private key, PEM),
-  `CENTAUR_JOB_KEY_SECRET_FILE` (the AI proxy's job-key secret). Optional: `CENTAUR_NAMESPACE` (default `centaur`) and
+  `CENTAUR_JOB_KEY_SECRET_FILE` (the AI proxy's job-key secret), and `CENTAUR_GIT_NAME` and `CENTAUR_GIT_EMAIL` (the git name
+  and email of every agent commit, passed to each job through the template placeholders `${GIT_NAME}` and `${GIT_EMAIL}`;
+  the email is `<bot user ID>+<agent bot login>@users.noreply.github.com`, which is how GitHub links a commit to the bot). Optional: `CENTAUR_NAMESPACE` (default `centaur`) and
   `CENTAUR_KUBE_API` (unset: the Kubernetes API in the cluster; otherwise for example `http://127.0.0.1:8001` for
   `kubectl proxy`). The prompt uses Centaur's `prompts/preamble.md`, or `preamble.file` (relative to the repository root:
   the parent of `--config`, or the root on GitHub) when `preamble.custom` is true. With `--dry-run` it prints `start job <name>` and makes no token and no

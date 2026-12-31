@@ -13,7 +13,7 @@ export class JobResourcesError extends Error {
 
 type Obj = Record<string, unknown>;
 
-export const REQUIRED_PLACEHOLDERS = ["JOB_NAME", "IMAGE", "PROMPT_CONFIGMAP", "MODEL", "JOB_KEY_SECRET", "GITHUB_TOKEN_SECRET"] as const;
+export const REQUIRED_PLACEHOLDERS = ["JOB_NAME", "IMAGE", "PROMPT_CONFIGMAP", "MODEL", "JOB_KEY_SECRET", "GITHUB_TOKEN_SECRET", "GIT_NAME", "GIT_EMAIL"] as const;
 const OPTIONAL_PLACEHOLDERS = ["THINKING", "STATUS_REPOSITORY", "STATUS_ISSUE", "STATUS_BODY"] as const;
 const KNOWN = new Set<string>([...REQUIRED_PLACEHOLDERS, ...OPTIONAL_PLACEHOLDERS]);
 const EXACT = /^\$\{([A-Z_]+)\}$/;
@@ -42,6 +42,9 @@ export interface JobInput {
   prompt: string;
   jobKey: string;
   gitToken: string;
+  /** The git name and email of every commit the job makes (`CENTAUR_GIT_NAME`, `CENTAUR_GIT_EMAIL`). */
+  gitName: string;
+  gitEmail: string;
   /** The text of the "in progress" status comment the job posts before it starts Pi. Left out: the job posts none. */
   statusBody?: string;
   /** Marks the job as a retrospective: it gets the label `centaur-kind: retrospective`, which the issue passes leave alone. */
@@ -159,6 +162,8 @@ function check(input: JobInput): { handoffId: string } {
   nonEmpty(input.prompt, "prompt");
   nonEmpty(input.jobKey, "jobKey");
   nonEmpty(input.gitToken, "gitToken");
+  nonEmpty(input.gitName, "gitName");
+  nonEmpty(input.gitEmail, "gitEmail");
   const h = typeof input.handoffId === "number" ? String(input.handoffId) : input.handoffId;
   if (typeof h !== "string" || !/^[1-9][0-9]{0,18}$/.test(h)) throw new JobResourcesError(`handoffId: must be a positive whole number (got ${show(input.handoffId)})`);
   return { handoffId: h };
@@ -213,6 +218,8 @@ export function jobResources(template: JobTemplate, input: JobInput): JobResourc
     STATUS_BODY: input.statusBody ?? "",
     JOB_KEY_SECRET: keyName,
     GITHUB_TOKEN_SECRET: tokenName,
+    GIT_NAME: input.gitName,
+    GIT_EMAIL: input.gitEmail,
   }) as KubeObject;
 
   const meta = job.metadata;

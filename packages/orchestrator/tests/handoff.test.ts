@@ -6,6 +6,7 @@ import {
   readHandoffState,
   readSignedHandoff,
   signHandoff,
+  completedStep,
   startNumber,
   writeHandoff,
 } from "../src/index.js";
@@ -29,11 +30,11 @@ describe("checks fields", () => {
   const head = "abcdef0123456789abcdef0123456789abcdef01";
   const failed: HandoffState = { step: "build", round: 2, result_url: URL1, result: "checks_failed", last_push: "build", send_backs: 2 };
 
-  test("the Checks failed line follows the accepted line, and send_backs round-trips", () => {
+  test("the Checks failed line follows the header line, and send_backs round-trips", () => {
     const t = writeHandoff({ state: failed, workflow, role: role("developer"), checks: { pr: 7, head } });
     const lines = t.split("\n");
-    expect(lines[2]).toBe(`Accepted: [/checks_failed](${URL1})`);
-    expect(lines[3]).toBe("Checks failed on #7 at commit abcdef0.");
+    expect(lines[0]).toBe(`🧭 **Centaur** · Result: [\`checks_failed\`](${URL1})`);
+    expect(lines[1]).toBe("Checks failed on #7 at commit abcdef0.");
     expect(readHandoffState(t, workflow)).toEqual(failed);
   });
 
@@ -64,9 +65,8 @@ describe("writeHandoff", () => {
   test("agent step after a result", () => {
     const t = buildText();
     const lines = t.split("\n");
-    expect(lines[0]).toBe("🧭 Centaur · build");
-    expect(lines[2]).toBe(`Accepted: [/design_approved](${URL1})`);
-    expect(lines[4]).toBe("Step `build` starts (round 1): 🤖 Developer");
+    expect(lines[0]).toBe(`🧭 **Centaur** · Result: [\`design_approved\`](${URL1})`);
+    expect(lines[2]).toBe("**Now: `build`** · Round: 1 · Role: 🤖 Developer");
     expect(t).not.toContain("- `/");
     expect(lines.at(-1)).toBe(
       `<!-- centaur-state: {"step":"build","round":1,"result_url":"${URL1}","result":"design_approved"} -->`,
@@ -75,13 +75,39 @@ describe("writeHandoff", () => {
 
   test("person step lists people and results", () => {
     const t = reviewText();
-    expect(t).toMatch(/Step `maintainer_review` starts \(round 2\): 👤 .* @alice @bob\n/);
+    expect(t).toMatch(/\*\*Now: `maintainer_review`\*\* · Round: 2 · Role: 👤 .* @alice @bob\n/);
     expect(t).toContain(`- \`/pr_merged\`: ${workflow.steps.maintainer_review!.results.pr_merged!.description}`);
     expect(t).toContain(`- \`/changes_requested\`: ${workflow.steps.maintainer_review!.results.changes_requested!.description}`);
   });
 
-  test("first step has no accepted line", () => {
-    expect(firstText()).not.toContain("Accepted:");
+  test("the header names the completed step; person steps say how to reply, agent steps don't", () => {
+    const state: HandoffState = { step: "requirements_review", round: 1, result_url: URL1, result: "analysis_ready" };
+    const t = writeHandoff({ state, workflow, role: role("product-owner"), people: ["alice"], completed: "triage" });
+    const results = workflow.steps.requirements_review!.results;
+    expect(t.split("\n").slice(0, -1)).toEqual([
+      `🧭 **Centaur** · Completed: \`triage\` · Result: [\`analysis_ready\`](${URL1})`,
+      "",
+      "**Now: `requirements_review`** · Round: 1 · Role: 👤 Product owner @alice",
+      "",
+      "Please respond with one of these as the first line of your comment, with any details on the lines below:",
+      ...Object.entries(results).map(([n, r]) => `- \`/${n}\`: ${r.description}`),
+      "",
+    ]);
+    expect(buildText()).not.toContain("Please respond");
+  });
+
+  test("completedStep: the step that gave the result, also after a restart; none without a result", () => {
+    const h = (state: HandoffState) => ({ state });
+    const chain = [h({ step: "design_approval", round: 1, result_url: "u0", result: "design_ready" }), h(build)];
+    expect(completedStep(chain.slice(0, 1), build)).toBe("design_approval");
+    expect(completedStep(chain, { ...build, previous: 2 })).toBe("design_approval");
+    expect(completedStep([h(first)], { ...build, result: "analysis_ready" })).toBe("triage");
+    expect(completedStep([h(first)], { ...first, previous: 1 })).toBeUndefined();
+    expect(completedStep([], build)).toBeUndefined();
+  });
+
+  test("first step has no result", () => {
+    expect(firstText()).not.toContain("Result:");
   });
 
   test("rejects an unknown step, bad round, url without result", () => {
@@ -99,10 +125,10 @@ describe("readHandoffState", () => {
     expect(readHandoffState(firstText(), workflow)).toEqual(first);
   });
 
-  test("answer_url: Answer line after Accepted, state round trip", () => {
+  test("answer_url: Answer line after the header, state round trip", () => {
     const state: HandoffState = { ...build, result: "need_input", result_url: URL1, answer_url: "https://x/answer" };
     const text = writeHandoff({ state, workflow, role: role("developer") });
-    expect(text).toContain(`Accepted: [/need_input](${URL1})\nAnswer: https://x/answer\n`);
+    expect(text).toContain(`Result: [\`need_input\`](${URL1})\nAnswer: https://x/answer\n`);
     expect(readHandoffState(text, workflow)).toEqual(state);
     expect(() => writeHandoff({ state: { step: "build", round: 1, answer_url: "u" }, workflow, role: role("developer") })).toThrow();
     expect(readHandoffState(`<!-- centaur-state: {"step":"build","round":1,"answer_url":3} -->`, workflow)).toBeUndefined();
@@ -175,7 +201,7 @@ describe("start number and reason line", () => {
   test("the number replaces the loop counter in the line; the state keeps its round", () => {
     const s: HandoffState = { step: "build", round: 1, result_url: URL1, result: "changes_requested", previous: 5 };
     const t = writeHandoff({ state: s, workflow, role: role("developer"), startNumber: 4 });
-    expect(t).toContain("Step `build` starts (round 4):");
+    expect(t).toContain("**Now: `build`** · Round: 4");
     expect(t).toContain('"round":1');
     expect(readHandoffState(t, workflow)).toEqual(s);
   });
@@ -183,13 +209,13 @@ describe("start number and reason line", () => {
   test("without a usable number the old line shows state.round (fallback)", () => {
     const s: HandoffState = { step: "build", round: 3, result_url: URL1, result: "changes_requested" };
     for (const n of [undefined, 0, 1.5, Number.NaN]) {
-      expect(writeHandoff({ state: s, workflow, role: role("developer"), ...(n === undefined ? {} : { startNumber: n }) })).toContain("Step `build` starts (round 3):");
+      expect(writeHandoff({ state: s, workflow, role: role("developer"), ...(n === undefined ? {} : { startNumber: n }) })).toContain("**Now: `build`** · Round: 3");
     }
   });
 
   test("no accepted result: first start and restart get a short reason; a resume gets only its own line", () => {
     const p = role("product-analyst");
-    expect(body(writeHandoff({ state: first, workflow, role: p }))).toContain("The issue entered the workflow.");
+    expect(body(writeHandoff({ state: first, workflow, role: p }))).toContain("🧭 **Centaur** · The issue entered the workflow.");
     const again = writeHandoff({ state: { ...first, previous: 9 }, workflow, role: p, startNumber: 2 });
     expect(again).toContain("A person started the issue again.");
     expect(again).not.toContain("entered the workflow");
@@ -200,7 +226,7 @@ describe("start number and reason line", () => {
 
   test("an accepted result is the reason: no extra line; merge_conflict is accepted as a result name", () => {
     const t = writeHandoff({ state: { step: "build", round: 1, result_url: URL1, result: "merge_conflict", previous: 5 }, workflow, role: role("developer"), startNumber: 2 });
-    expect(t).toContain(`Accepted: [/merge_conflict](${URL1})`);
+    expect(t).toContain(`Result: [\`merge_conflict\`](${URL1})`);
     expect(t).not.toContain("A person started");
     expect(t).not.toContain("entered the workflow");
   });
@@ -210,11 +236,11 @@ describe("merge conflict and send_backs", () => {
   const head = "abcdef0123456789abcdef0123456789abcdef01";
   const conflict: HandoffState = { step: "build", round: 2, result_url: URL1, result: "merge_conflict", last_push: "build", head, send_backs: 1 };
 
-  test("the Merge conflict line follows the accepted line", () => {
+  test("the Merge conflict line follows the header line", () => {
     const t = writeHandoff({ state: conflict, workflow, role: role("developer"), conflict: { pr: 7, head } });
     const lines = t.split("\n");
-    expect(lines[2]).toBe(`Accepted: [/merge_conflict](${URL1})`);
-    expect(lines[3]).toBe("Merge conflict on #7 at commit abcdef0: it no longer merges cleanly with its base branch. Merge it in, resolve the conflict and push.");
+    expect(lines[0]).toBe(`🧭 **Centaur** · Result: [\`merge_conflict\`](${URL1})`);
+    expect(lines[1]).toBe("Merge conflict on #7 at commit abcdef0: it no longer merges cleanly with its base branch. Merge it in, resolve the conflict and push.");
     expect(readHandoffState(t, workflow)).toEqual(conflict);
   });
 

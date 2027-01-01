@@ -91,8 +91,9 @@ const brokenLine = "<!-- centaur-broken-chain -->";
 const CHECKS_GRACE_MS = 5 * 60 * 1000;
 const checksStopLine = (id: number) => `<!-- centaur-checks-stop: ${id} -->`;
 const mergeStopLine = (id: number) => `<!-- centaur-merge-stop: ${id} -->`;
-/** The pause after too many send-backs in a row: only this one starts the count again when a person resumes. */
+/** The pauses after too many send-backs in a row (merge conflicts, failed checks): only these two start the count again when a person resumes. */
 const mergeLimitLine = (id: number) => `<!-- centaur-merge-limit: ${id} -->`;
+const checksLimitLine = (id: number) => `<!-- centaur-checks-limit: ${id} -->`;
 /** How long after a job completes without a result the result may still show up in GitHub's lists. */
 const RESULT_GRACE_MS = 2 * 60 * 1000;
 const hasLine = (c: IssueComment, line: string) => c.isOrchestrator && c.body.split(/\r?\n/).some((l) => l.trim() === line);
@@ -416,6 +417,11 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
     await client.postComment(issue, `🧭 Centaur · paused\n\n${text}\n\n${line}`);
   };
 
+  // A person removed the pause after a send-back limit pause for this result: the count starts again.
+  const resumedAfterLimit = comments.some(
+    (c) => hasLine(c, checksLimitLine(accepted.commentId)) || hasLine(c, mergeLimitLine(accepted.commentId)),
+  );
+
   const transition = nextState({
     workflow: context.workflow,
     roles: context.roles,
@@ -456,9 +462,7 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
       return done({ outcome: "merge_timeout" });
     }
     if (merge.mergeable === "conflicting") {
-      // A person removed the pause after a merge-conflict pause for this result: the count starts again.
-      const resumed = comments.some((c) => hasLine(c, mergeLimitLine(accepted.commentId)));
-      const sendBacks = (resumed ? 0 : (current.send_backs ?? 0)) + 1;
+      const sendBacks = (resumedAfterLimit ? 0 : (current.send_backs ?? 0)) + 1;
       const lastPush = tracked.lastPush ?? current.last_push;
       if (sendBacks > context.checks.maxRounds) {
         await stop(
@@ -496,10 +500,13 @@ async function runPassInner(client: GitHubClient, context: PassContext, issue: n
       return done({ outcome: "checks_timeout" });
     }
     if (result === "failed") {
-      const failures = (current.send_backs ?? 0) + 1;
+      const failures = (resumedAfterLimit ? 0 : (current.send_backs ?? 0)) + 1;
       const lastPush = tracked.lastPush ?? current.last_push;
       if (failures > context.checks.maxRounds) {
-        await stop(`The checks failed ${context.checks.maxRounds} times in a row. The issue is paused; a person decides what happens next.`);
+        await stop(
+          `The checks on #${pr.number} still fail after the work was sent back ${context.checks.maxRounds} times in a row (failed checks or merge conflicts). The issue is paused; a person decides what happens next.`,
+          checksLimitLine(accepted.commentId),
+        );
         return done({ outcome: "checks_limit" });
       }
       if (lastPush === undefined) {

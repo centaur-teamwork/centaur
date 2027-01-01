@@ -319,11 +319,66 @@ describe("runPass", () => {
       expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
       expect(builtIn(d.labels)).toEqual(["centaur:paused"]);
       expect(d.comments).toHaveLength(3);
-      expect(d.comments[2]!.body).toContain("failed 3 times in a row");
-      expect(d.comments[2]!.body).toContain("<!-- centaur-checks-stop: 11 -->");
+      const body = d.comments[2]!.body;
+      expect(body).toContain(
+        "still fail after the work was sent back 3 times in a row (failed checks or merge conflicts). The issue is paused; a person decides what happens next.",
+      );
+      expect(body).not.toContain("failed 3 times in a row");
+      expect(body).toContain("<!-- centaur-checks-limit: 11 -->");
+      expect(body).not.toContain("centaur-checks-stop");
+      // AC-1: a person's resume sends the work back once, with the count started again
       d.labels = d.labels.filter((l) => l !== "centaur:paused");
-      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
-      expect(d.comments).toHaveLength(3);
+      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
+      expect(d.comments).toHaveLength(4);
+      expect(stateOf(d.comments[3]!.body)).toMatchObject({ step: "build", result: "checks_failed", send_backs: 1, previous: 10 });
+    });
+
+    const limitNote = (id: number, line: string): GitHubComment => ({ id, url: `u${id}`, author: ORCH, isApp: true, createdAt: T0, body: `🧭 Centaur · paused\n\nnote\n\n${line}` });
+
+    test("a limit line of an older result doesn't reset; each limit pause is reset by its own resume (AC-2, AC-3)", async () => {
+      const c = fake([...buildDone({ result: "checks_failed", result_url: "u1", send_backs: 3 }), limitNote(7, "<!-- centaur-checks-limit: 7 -->")]);
+      c.pr = pr(B);
+      c.checks = "failed";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "checks_limit" });
+      expect(c.comments).toHaveLength(4);
+      expect(c.comments[3]!.body).toContain("<!-- centaur-checks-limit: 11 -->");
+      c.labels = c.labels.filter((l) => l !== "centaur:paused");
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBe(1);
+    });
+
+    test("a resume after checks_limit with passing checks sends nothing back (AC-6)", async () => {
+      const c = fake([...buildDone({ result: "checks_failed", result_url: "u1", send_backs: 3 }), limitNote(12, "<!-- centaur-checks-limit: 11 -->")]);
+      c.pr = pr(B);
+      c.checks = "passed";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "handoff" });
+      expect(stateOf(c.comments.at(-1)!.body)).toMatchObject({ step: "agent_review" });
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBeUndefined();
+    });
+
+    test("a resume after a checks timeout is no reset: the count goes up by one (AC-4)", async () => {
+      const c = fake(buildDone({ result: "checks_failed", result_url: "u1", send_backs: 2 }));
+      c.pr = pr(B);
+      c.checks = "pending";
+      expect(await runPass(c, at("2026-01-01T06:00:01Z"), issue)).toMatchObject({ outcome: "checks_timeout" });
+      c.labels = c.labels.filter((l) => l !== "centaur:paused");
+      c.checks = "failed";
+      expect(await runPass(c, at("2026-01-01T06:00:02Z"), issue)).toMatchObject({ outcome: "checks_failed" });
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBe(3);
+    });
+
+    test("a resume after checks_limit with a conflict, or after merge_limit with failed checks, sends back once (shared reset)", async () => {
+      const c = fake([...buildDone({ result: "checks_failed", result_url: "u1", send_backs: 3 }), limitNote(12, "<!-- centaur-checks-limit: 11 -->")]);
+      c.pr = pr(B);
+      c.mergeable = "conflicting";
+      expect(await runPass(c, ctx, issue)).toMatchObject({ outcome: "merge_conflict" });
+      expect(stateOf(c.comments.at(-1)!.body).send_backs).toBe(1);
+
+      const d = fake([...buildDone({ result: "merge_conflict", result_url: "u1", send_backs: 3 }), limitNote(12, "<!-- centaur-merge-limit: 11 -->")]);
+      d.pr = pr(B);
+      d.checks = "failed";
+      expect(await runPass(d, ctx, issue)).toMatchObject({ outcome: "checks_failed" });
+      expect(stateOf(d.comments.at(-1)!.body).send_backs).toBe(1);
     });
 
     test("any other handoff leaves send_backs out", async () => {

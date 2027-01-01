@@ -34,7 +34,7 @@ describe("loadConfig", () => {
     });
     expect([...c.allowedModels]).toEqual(["a", "b"]);
     expect(c.modelMap.get("a")).toBe("x/a");
-    expect(c.prices.get("b")).toEqual({ input: 0.8, output: 4 });
+    expect(c.prices.get("b")).toEqual({ input: 0.8, output: 4, cacheRead: 0.08, cacheWrite: 1, cacheWrite1h: 1.6 });
     expect(c.jobKeySecret).toBe(SECRET);
     expect(c).toMatchObject({
       upstreamAuth: "bearer", port: 9, maxRequestsPerJob: 3, hourlyTokenBudget: 4, maxTokensCap: 5,
@@ -76,7 +76,23 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...ok, ALLOWED_MODELS: "a", MODEL_PRICES: "a=3/15,extra=1/1" })).not.toThrow();
   });
 
-  test.each(["a", "a=3", "a=3/", "a=/3", "a=-1/2", "a=x/y", "a=1/2/3"])("rejects MODEL_PRICES %j", (bad) => {
+  test.each(["a", "a=3", "a=3/", "a=/3", "a=-1/2", "a=x/y", "a=1/2/3", "a=1/2/3/4/5", "a=1/2/3/"])("rejects MODEL_PRICES %j", (bad) => {
     expect(() => loadConfig({ ...ok, MODEL_PRICES: bad })).toThrow(/MODEL_PRICES/);
+  });
+});
+
+describe("MODEL_PRICES cache rates", () => {
+  const price = (v: string) => loadConfig({ ...ok, MODEL_PRICES: v }).prices.get("a");
+
+  test("two numbers: cache read 0.1x and cache write 1.25x the input rate, 1-hour write 2x", () => {
+    expect(price("a=4/20")).toEqual({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, cacheWrite1h: 8 });
+  });
+
+  test("four numbers set the cache rates", () => {
+    expect(price("a=4/20/0.3/6")).toEqual({ input: 4, output: 20, cacheRead: 0.3, cacheWrite: 6, cacheWrite1h: 8 });
+  });
+
+  test("three numbers fail with a clear message", () => {
+    expect(() => price("a=4/20/1")).toThrow(/must look like name=input\/output or name=input\/output\/cacheRead\/cacheWrite/);
   });
 });

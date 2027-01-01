@@ -60,6 +60,13 @@ spec:
               app.kubernetes.io/name: centaur-agent-job
       ports:
         - { protocol: TCP, port: 8080 }
+    # The orchestrator reads each job's usage record (GET /usage/<job id>, with a usage key) for the status comment.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: centaur-orchestrator
+      ports:
+        - { protocol: TCP, port: 8080 }
   egress:
     - to:
         - namespaceSelector:

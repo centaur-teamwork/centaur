@@ -64,3 +64,31 @@ export function checkJobKey(secret: string, key: string, now: number): JobKeyCla
   if (expiresAt <= now) return undefined;
   return { jobId, spendCents, expiresAt };
 }
+
+/**
+ * Usage keys let the orchestrator read one job's usage record: `cu1.<job id>.<expiry, Unix seconds>.<signature>`.
+ * The prefix differs from a job key's, so neither kind is ever valid as the other.
+ */
+const USAGE_PREFIX = "cu1";
+
+export function usageKey(secret: string, jobId: string, expiresAt: number): string {
+  if (!JOB_ID.test(jobId)) throw new Error("job ID is not valid");
+  if (!Number.isSafeInteger(expiresAt) || expiresAt < 0) throw new Error("expiry must be a whole number of Unix seconds");
+  const payload = `${USAGE_PREFIX}.${jobId}.${expiresAt}`;
+  return `${payload}.${sign(secret, payload)}`;
+}
+
+/** Checks a usage key like `checkJobKey` does. Returns the job ID, or undefined for any failure. `now` is Unix seconds. */
+export function checkUsageKey(secret: string, key: string, now: number): string | undefined {
+  const parts = key.split(".");
+  if (parts.length !== 4) return undefined;
+  const [prefix, jobId, expiry, signature] = parts as [string, string, string, string];
+  if (prefix !== USAGE_PREFIX || !JOB_ID.test(jobId) || !/^[0-9]+$/.test(expiry) || !SIGNATURE.test(signature)) return undefined;
+  const expiresAt = Number(expiry);
+  if (!Number.isSafeInteger(expiresAt)) return undefined;
+  const expected = Buffer.from(sign(secret, `${USAGE_PREFIX}.${jobId}.${expiry}`));
+  const given = Buffer.from(signature);
+  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return undefined;
+  if (expiresAt <= now) return undefined;
+  return jobId;
+}

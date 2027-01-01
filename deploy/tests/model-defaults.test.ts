@@ -44,9 +44,9 @@ describe("AI proxy ConfigMap", () => {
   it("allows and prices exactly opus, sonnet and haiku", () => {
     expect([...config.allowedModels].sort()).toEqual(["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"]);
     expect(Object.fromEntries(config.prices)).toEqual({
-      "claude-opus-5-5": { input: 4, output: 20 },
-      "claude-sonnet-5-5": { input: 2, output: 10 },
-      "claude-haiku-5-5": { input: 0.1, output: 0.5 },
+      "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, cacheWrite1h: 8 },
+      "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5, cacheWrite1h: 4 },
+      "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, cacheWrite1h: 0.2 },
     });
   });
 

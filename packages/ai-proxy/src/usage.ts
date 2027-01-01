@@ -1,6 +1,13 @@
 export interface Usage {
   inputTokens: number;
+  cacheReadTokens: number;
+  /** All cache writes, 5-minute and 1-hour. */
+  cacheWriteTokens: number;
+  /** The part of the cache writes that has a 1-hour lifetime (0 when the response gives no split). */
+  cacheWrite1hTokens: number;
   outputTokens: number;
+  /** What the upstream says it charged, in US dollars (`usage.cost`); absent when the response had none. */
+  costUsd?: number;
 }
 
 function num(v: unknown): number | undefined {
@@ -9,12 +16,16 @@ function num(v: unknown): number | undefined {
 
 /**
  * Reads token usage from a JSON response or an SSE stream.
- * Input: input + cache creation + cache read, largest value across events wins.
- * Output: from the last event that has it.
+ * Input, cache read and cache write tokens are kept apart; the largest value across events wins for each.
+ * Output: from the last event that has it. Cost: `usage.cost`, from the last event that has a valid one.
  */
 export class UsageTracker {
   private input = 0;
+  private cacheRead = 0;
+  private cacheWrite = 0;
+  private cacheWrite1h = 0;
   private output = 0;
+  private cost: number | undefined;
   private buffer = "";
   private readonly decoder = new TextDecoder();
   private readonly body: string[] = [];
@@ -56,7 +67,14 @@ export class UsageTracker {
   }
 
   usage(): Usage {
-    return { inputTokens: this.input, outputTokens: this.output };
+    return {
+      inputTokens: this.input,
+      cacheReadTokens: this.cacheRead,
+      cacheWriteTokens: this.cacheWrite,
+      cacheWrite1hTokens: Math.min(this.cacheWrite1h, this.cacheWrite),
+      outputTokens: this.output,
+      ...(this.cost !== undefined ? { costUsd: this.cost } : {}),
+    };
   }
 
   private line(raw: string): void {
@@ -83,10 +101,19 @@ export class UsageTracker {
     for (const u of [o.message?.usage, o.usage]) {
       if (typeof u !== "object" || u === null) continue;
       const r = u as Record<string, unknown>;
-      const parts = [r.input_tokens, r.cache_creation_input_tokens, r.cache_read_input_tokens].map(num);
-      if (parts.some((p) => p !== undefined)) {
-        this.input = Math.max(this.input, parts.reduce<number>((a, p) => a + (p ?? 0), 0));
+      const input = num(r.input_tokens);
+      if (input !== undefined) this.input = Math.max(this.input, input);
+      const read = num(r.cache_read_input_tokens);
+      if (read !== undefined) this.cacheRead = Math.max(this.cacheRead, read);
+      const write = num(r.cache_creation_input_tokens);
+      if (write !== undefined) this.cacheWrite = Math.max(this.cacheWrite, write);
+      const split = r.cache_creation;
+      if (typeof split === "object" && split !== null) {
+        const h = num((split as Record<string, unknown>).ephemeral_1h_input_tokens);
+        if (h !== undefined) this.cacheWrite1h = Math.max(this.cacheWrite1h, h);
       }
+      const cost = num(r.cost);
+      if (cost !== undefined && cost >= 0) this.cost = cost;
       const out = num(r.output_tokens);
       if (out !== undefined) this.output = out;
     }

@@ -48,7 +48,7 @@ const SECRET_KEYS = ["orchestrator-app.pem", "agent-app.pem", "orchestrator.key"
 const CONFIG_KEYS = [
   "CENTAUR_REPOSITORY", "CENTAUR_INTERVAL", "CENTAUR_ORCHESTRATOR_APP_ID", "CENTAUR_AGENT_APP_ID",
   "CENTAUR_ORCHESTRATOR_LOGIN", "CENTAUR_AGENT_LOGIN", "CENTAUR_AGENT_IMAGE", "CENTAUR_NAMESPACE", "CENTAUR_JOB_TEMPLATE",
-  "CENTAUR_GIT_NAME", "CENTAUR_GIT_EMAIL",
+  "CENTAUR_GIT_NAME", "CENTAUR_GIT_EMAIL", "CENTAUR_AI_PROXY_URL",
 ];
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"];
 
@@ -151,10 +151,11 @@ function orchestratorProblems(ms: Doc[], dockerfile: string): string[] {
       if (t["podSelector"]?.["matchLabels"]?.["k8s-app"] === "kube-dns" && !t["ipBlock"]) return `dns:${ports}`;
       const ip = t["ipBlock"];
       if (ip?.["cidr"] === "0.0.0.0/0" && [...(ip["except"] ?? [])].sort().join() === [...PRIVATE].sort().join()) return `https:${ports}`;
+      if (t["podSelector"]?.["matchLabels"]?.["app.kubernetes.io/name"] === "centaur-ai-proxy" && !ip && ports === "TCP/8080") return "ai-proxy";
       if (ip && /\/32$/.test(ip["cidr"]) && !ip["except"] && ports.split(",").length === 1 && ports.startsWith("TCP/")) return "api";
       return "bad";
     });
-    if (kinds.sort().join("|") !== ["api", "dns:TCP/53,UDP/53", "https:TCP/443"].sort().join("|")) problems.push(`unexpected egress rules: ${kinds.join(", ")}`);
+    if (kinds.sort().join("|") !== ["ai-proxy", "api", "dns:TCP/53,UDP/53", "https:TCP/443"].sort().join("|")) problems.push(`unexpected egress rules: ${kinds.join(", ")}`);
   }
   return problems;
 }
@@ -304,12 +305,27 @@ describe("deploy manifests", () => {
       ].sort());
     });
 
+    it("the AI proxy also accepts the orchestrator on 8080, and the orchestrator reaches it", () => {
+      const [p] = forApp("centaur-ai-proxy");
+      const ingress = p!["spec"]["ingress"] as Obj[];
+      expect(ingress).toHaveLength(2);
+      expect(ingress[1]!["from"]).toEqual([{ podSelector: { matchLabels: { "app.kubernetes.io/name": "centaur-orchestrator" } } }]);
+      expect(ingress[1]!["ports"]).toEqual([{ protocol: "TCP", port: 8080 }]);
+      const orch = forApp("centaur-orchestrator")[0]!["spec"]["egress"] as Obj[];
+      expect(orch.some((r) => r["to"][0]["podSelector"]?.["matchLabels"]?.["app.kubernetes.io/name"] === "centaur-ai-proxy" && r["ports"][0]["port"] === 8080)).toBe(true);
+    });
+
+    it("the orchestrator's configmap points at the AI proxy service", () => {
+      const cm = manifests.find((d) => d.obj["kind"] === "ConfigMap" && d.obj["metadata"]["name"] === ORCH)!.obj;
+      expect(cm["data"]["CENTAUR_AI_PROXY_URL"]).toBe("http://centaur-ai-proxy:8080");
+    });
+
     it.each([
       ["centaur-ai-proxy", 8080],
       ["centaur-egress-proxy", 3128],
     ])("%s accepts only agent jobs on its port, and reaches only DNS and 443 outside private ranges", (app, port) => {
       const [p] = forApp(app);
-      const ingress = p!["spec"]["ingress"] as Obj[];
+      const ingress = (p!["spec"]["ingress"] as Obj[]).slice(0, 1);
       expect(ingress).toHaveLength(1);
       expect(ingress[0]!["from"]).toEqual([{ podSelector: { matchLabels: { "app.kubernetes.io/name": "centaur-agent-job" } } }]);
       expect(ingress[0]!["ports"]).toEqual([{ protocol: "TCP", port }]);

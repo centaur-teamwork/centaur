@@ -12,7 +12,7 @@ Centaur runs on the team's Kubernetes cluster and has four components:
 |---|---|---|
 | **Orchestrator** | Watches issues, follows the workflow, starts and stops agent jobs. Plain code, no AI. | Both GitHub App keys and the signing key |
 | **Agent job** | Runs one step: the Pi coding agent with one role's instructions. | Its own short-lived GitHub token and model access |
-| **[AI proxy](../packages/ai-proxy/README.md)** | Checks signed job keys, enforces each job's spend limit, passes model requests to the provider and adds the key. | The model key and the job-key signing secret |
+| **[AI proxy](../packages/ai-proxy/README.md)** | Checks signed job keys, enforces each job's spend limit, passes model requests to the provider and adds the key. It keeps each job's usage record (turns, tokens, spend); the orchestrator reads it for the status comment. | The model key and the job-key signing secret |
 | **Egress proxy** | Lets agents reach only GitHub and the hosts the team allows. | Nothing |
 
 ## Rules that don't change
@@ -161,6 +161,9 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   `kubectl proxy`). The prompt uses Centaur's `prompts/preamble.md`, or `preamble.file` (relative to the repository root:
   the parent of `--config`, or the root on GitHub) when `preamble.custom` is true. With `--dry-run` it prints `start job <name>` and makes no token and no
   Kubernetes object. The token, the job key and the two secret files are never printed.
+- **Run figures.** `CENTAUR_AI_PROXY_URL` (for example `http://centaur-ai-proxy:8080`) lets the pass read each job's usage from the AI proxy for the
+  status comment (see "Status comments"). It works with or without `CENTAUR_AGENT_IMAGE`, and needs `CENTAUR_JOB_KEY_SECRET_FILE`; one without
+  the other is an error naming the missing variable. Unset, the proxy's figures show "not available".
 - **Job life cycle.** A job starts after the handoff for an agent step, and posts its status comment before Pi starts (see "Status comments"). It stops, and its GitHub token is revoked, when
   the work moves on (the pass posts the next handoff), or the issue is paused or closed. It also stops as soon as the
   handoff has an accepted result, whatever happens next: while a person is asked (`need_input`), while checks are
@@ -170,7 +173,7 @@ CENTAUR_AGENT_LOGIN=<the agent App's bot login> \
   error is logged without the token and doesn't block the delete. A job that ends without a result (it failed, or
   completed and no result showed up within 2 minutes) pauses the issue with a note naming the step and the reason
   (`<!-- centaur-job-ended: <handoff comment id> -->`), and the job stops. Centaur never retries on its own. When a
-  person removes `centaur:paused`, the pass posts a new handoff for the same step and round, and its new job has fresh
+  person removes `centaur:paused`, the pass posts a new handoff for the same step and the same state `round`, and its new job has fresh
   limits. Jobs have no `ttlSecondsAfterFinished`. A running job's GitHub token is renewed when less than 20 minutes remain, on a pass: the new token and its expiry (the Secret annotation `centaur-token-expires`) are written to the `-git-token` Secret, then the old token is revoked; a failed renewal is logged and tried again on the next pass. With `--dry-run` the pass prints `stop job <name>` and stops nothing.
 - Exit status 1 means an error (one line, never with the token or key); 2 means an unknown command or option.
 
@@ -257,7 +260,8 @@ a Secret that only it mounts, and it is the only pod with a service account toke
 Each run of an agent step has one **status comment**, so a person can see at a glance whether the agent is working, waiting or finished.
 
 - **Start.** Just before it starts Pi, the job's start program (not the model) posts the comment as the agent App: the
-  role, the step, the round (the same number as in the step line of its handoff) and **In progress**. The orchestrator renders the text and passes it to the job in
+  role, the step, the round (the same number as in the step line of its handoff), **In progress**, and the model and effort the job runs
+  with (`effort not set` when the role has none, `effort off` when it is off). The orchestrator renders the text and passes it to the job in
   `CENTAUR_STATUS_REPOSITORY`, `CENTAUR_STATUS_ISSUE` and `CENTAUR_STATUS_BODY` (the placeholders `${STATUS_REPOSITORY}`,
   `${STATUS_ISSUE}` and `${STATUS_BODY}` of the job template, all optional; retrospective jobs leave them empty). If the
   post fails, the failure is logged and Pi starts anyway.
@@ -272,8 +276,36 @@ Each run of an agent step has one **status comment**, so a person can see at a g
   paused at the max rounds; stopped because the issue is paused, parked or closed; stopped without a result; replaced by a newer
   run. A `done` comment is never touched again. A new run of the same step (for example after un-pausing) posts a new
   comment and the old one stays as history. Two non-final comments for one handoff: the older one is "replaced".
+- **Figures.** Every outcome comment (all of the above) also shows two lines of figures: the model, effort, duration, turns and spend with
+  its label and limit, then input, cache read, cache written and output tokens and the refused and retried requests, for example
+  `Model \`claude-opus-5-5\` · effort \`high\` · 14m 20s · 37 turns · $1.82 charged (limit $5.00)`. A figure that can't be had shows
+  "not available" and never 0; the comment is still edited. Reading figures never fails or blocks a pass and never changes a result decision.
+  - **Source.** The AI proxy keeps a usage record per job, the same numbers its spend limit uses, and serves it on `GET /usage/<job id>`
+    (see its README). The orchestrator makes a short-lived read-only usage key from the job-key secret and reads the record once,
+    when it first edits a comment away from `running`. Set `CENTAUR_AI_PROXY_URL` (with `CENTAUR_JOB_KEY_SECRET_FILE`) to turn this on; without it
+    the proxy figures show "not available". The proxy keeps records in memory, so a restart loses them and they show "not available".
+  - **Spend** is **charged** when the upstream reported what it charged (`usage.cost`, as OpenRouter does) and **computed** from token counts
+    and `MODEL_PRICES` (cache reads and writes at their own rates) when not. A job with both kinds shows "charged, partly computed". The
+    spend limit checks the same total.
+  - **Turns** are model requests the proxy sent upstream (not `count_tokens` calls, not refused requests). **Refused** are requests the
+    proxy answered itself after reading a valid job key (400, 403, 413, 429). **Retried** are repeats of a request whose identical body
+    just failed (upstream 429, 5xx, an error event, a timeout); retries with a changed body look like new requests and are not counted.
+  - **Model and effort** are kept in a hidden line `<!-- centaur-run: {...} -->` written when the comment is posted, so the outcome shows what the
+    run started with even if the role changed since. **Duration** runs from the time the status comment was posted to the time of the
+    evidence for the outcome (the result, the marked comment or the job-ended note), or to the time of the edit for a stopped run.
+  - **Frozen.** The figures of a `waiting` comment are read once, when it is edited to `waiting`, and kept in the hidden line; they are
+    not read again when a person answers. A comment replaced by a newer run shows no proxy figures: the job's record belongs to the newer run.
+    If the proxy can't be reached at the moment of the first edit, those figures stay "not available".
+    The hidden line carries a signature (HMAC with the orchestrator's key, bound to the repository, issue and handoff). The agent can edit its
+    own status comment, so a line without a valid signature is ignored: the proxy is asked instead, and model and effort fall back to the role's settings.
+    The signed payload also says whether the comment is final (`final`, set on every state except in progress), so a signed in-progress line
+    re-marked as `waiting` is not trusted. A `done` marker alone does not make a comment final either: an unsigned `done` comment is
+    rewritten with the proxy's figures when the pass stopped that handoff's job, and left as it is otherwise (old comments stay untouched).
+  - Only numbers, the model name (letters, digits and `._:/-`), the effort level and the spend label go into the comment. Nothing of the
+    prompt or of a job's output does.
 - **Missing comment.** If the pass stopped a job and the run has no status comment (the job couldn't post it, someone deleted it,
-  or the run began before this feature), the orchestrator posts one already in its final state, once.
+  or the run began before this feature), the orchestrator posts one already in its final state, once, with the figures; its duration
+  starts when the proxy first saw the job.
 - **Failures.** A failed edit or post is logged (first line of the message) and never fails or blocks the pass; the next pass tries
   again. A rate limit is thrown, as everywhere else.
 - **Cost.** One more comment listing per pass, except when the pass changed nothing and its list is still valid.

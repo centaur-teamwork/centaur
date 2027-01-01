@@ -24,5 +24,8 @@ data:
   # CHANGE ME if you use another image name. A Kustomize `images:` entry does NOT rewrite this value.
   CENTAUR_AGENT_IMAGE: "centaur-agent-job:dev"
   CENTAUR_NAMESPACE: "centaur"
+  # The AI proxy, where the orchestrator reads each job's turns, tokens and spend for the status comment. Needs the
+  # job-key secret (CENTAUR_JOB_KEY_SECRET_FILE). Leave it out and those figures show as "not available".
+  CENTAUR_AI_PROXY_URL: "http://centaur-ai-proxy:8080"
   # The template is baked into the orchestrator image.
   CENTAUR_JOB_TEMPLATE: "/app/deploy/agent-job/job.yaml"

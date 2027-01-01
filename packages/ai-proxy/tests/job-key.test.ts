@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { checkJobKey, jobKey } from "../src/job-key.js";
+import { checkJobKey, checkUsageKey, jobKey, usageKey } from "../src/job-key.js";
 
 const HEX = "0123456789abcdef".repeat(4); // 32 bytes
 const BASE64 = Buffer.from(HEX, "hex").toString("base64");
@@ -63,5 +63,25 @@ describe("job keys", () => {
     expect(() => jobKey(HEX, "pi-a", 1, 1.5)).toThrow();
     expect(() => jobKey("abcd", "pi-a", 1, 1)).toThrow(/32 bytes/);
     expect(() => jobKey("abcd", "pi-a", 1, 1)).not.toThrow(/abcd/);
+  });
+});
+
+describe("usage keys", () => {
+  const ukey = (exp = 2_000_000_000) => usageKey(HEX, "pi-job-1", exp);
+
+  test("round trip gives the job ID", () => {
+    expect(checkUsageKey(HEX, ukey(5_000), NOW)).toBe("pi-job-1");
+    expect(ukey()).toMatch(/^cu1\.pi-job-1\.2000000000\.[0-9a-f]{32}$/);
+  });
+
+  test("expired, tampered and wrong-secret keys fail", () => {
+    expect(checkUsageKey(HEX, ukey(NOW), NOW)).toBeUndefined();
+    expect(checkUsageKey(HEX, ukey().replace("pi-job-1", "pi-job-2"), NOW)).toBeUndefined();
+    expect(checkUsageKey("ab".repeat(32), ukey(), NOW)).toBeUndefined();
+  });
+
+  test("a usage key is never a job key and a job key is never a usage key", () => {
+    expect(checkJobKey(HEX, ukey(), NOW)).toBeUndefined();
+    expect(checkUsageKey(HEX, key(), NOW)).toBeUndefined();
   });
 });

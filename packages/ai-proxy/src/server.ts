@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import http from "node:http";
 import type { Config } from "./config.js";
-import { checkJobKey, type JobKeyClaims } from "./job-key.js";
+import { checkJobKey, checkUsageKey, type JobKeyClaims } from "./job-key.js";
 import { Limits } from "./limits.js";
 import { UsageTracker } from "./usage.js";
 
@@ -11,6 +12,7 @@ export interface Deps {
   limits?: Limits;
 }
 
+const USAGE_ROUTE = /^(?:\/v1)*\/usage\/([^/]+)$/;
 const ROUTE = /^(?:\/v1)*\/messages(\/count_tokens)?$/;
 
 class HttpError extends Error {
@@ -85,8 +87,13 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
     const entry: Json = { job: null, model: null, upstreamModel: null, path: url.pathname, status: 0, stream: false };
     let inputTokens = 0;
     let outputTokens = 0;
+    let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
     let limitUsd = 0;
     let finished = false;
+
+    /** Set once the request is forwarded: the hash of its body, to spot a repeat of a failed request. */
+    let bodyHash: string | undefined;
 
     const finish = (status: number, extra: Json = {}): void => {
       if (finished) return;
@@ -96,7 +103,10 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
         ...entry,
         status,
         inputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
         outputTokens,
+        turns: job ? limits.record(job)?.turns ?? 0 : 0,
         jobRequests: job ? limits.jobRequests(job) : 0,
         jobSpendUsd: job ? usd(limits.jobSpend(job)) : 0,
         jobSpendLimitUsd: limitUsd,
@@ -118,6 +128,8 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
     };
 
     handle().catch((err: unknown) => {
+      // A request the proxy answered itself, once it had read a valid job key, is a refused one (a 502 is a failed upstream call, not a refusal).
+      if (typeof entry.job === "string" && err instanceof HttpError && err.status !== 502) limits.addRefused(entry.job);
       if (err instanceof HttpError) fail(err.status, err.type, err.message);
       else fail(500, "api_error", "internal error");
     });
@@ -126,6 +138,36 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
       if (req.method === "GET" && url.pathname === "/healthz") {
         res.writeHead(200, { "content-type": "text/plain" });
         res.end("ok");
+        return;
+      }
+      const usageRoute = req.method === "GET" ? USAGE_ROUTE.exec(url.pathname) : null;
+      if (usageRoute) {
+        const bearer = header(req, "authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+        const keyJob = bearer ? checkUsageKey(config.jobKeySecret, bearer, Math.floor(now() / 1000)) : undefined;
+        if (keyJob === undefined || keyJob !== usageRoute[1]) throw new HttpError(401, "authentication_error", "a valid usage key is required");
+        entry.job = null;
+        const r = limits.record(keyJob);
+        if (!r) throw new HttpError(404, "not_found_error", "no usage record for this job");
+        const out = {
+          job: keyJob,
+          turns: r.turns,
+          refused: r.refused,
+          retried: r.retried,
+          tokens: { input: r.inputTokens, cacheRead: r.cacheReadTokens, cacheWrite: r.cacheWriteTokens, output: r.outputTokens },
+          spend: {
+            usd: usd(r.chargedUsd + r.computedUsd),
+            chargedUsd: usd(r.chargedUsd),
+            computedUsd: usd(r.computedUsd),
+            chargedRequests: r.chargedRequests,
+            computedRequests: r.computedRequests,
+          },
+          limitUsd: r.limitUsd,
+          firstAt: new Date(r.firstAt).toISOString(),
+          lastAt: new Date(r.lastAt).toISOString(),
+        };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(out));
+        finish(200, { usageOf: keyJob });
         return;
       }
       const route = req.method === "POST" ? ROUTE.exec(url.pathname) : null;
@@ -137,6 +179,7 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
       const job = claims.jobId;
       entry.job = job;
       limitUsd = claims.spendCents / 100;
+      limits.touch(job, limitUsd, claims.expiresAt * 1000);
 
       const raw = await readBody(req, config.maxBodyBytes);
       let body: unknown;
@@ -198,6 +241,16 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
         if (!res.writableFinished) controller.abort(new Error("client disconnected"));
       });
 
+      if (!countTokens) {
+        // A turn: a model request sent upstream, counted before the call whatever comes of it.
+        bodyHash = createHash("sha256").update(raw).digest("hex");
+        limits.addTurn(job);
+        limits.takeRetry(job, bodyHash);
+      }
+      const markFailed = (): void => {
+        if (bodyHash !== undefined) limits.addFailed(job, bodyHash);
+      };
+
       const upstreamPath = countTokens ? "/v1/messages/count_tokens" : "/v1/messages";
       const requestText = JSON.stringify(body);
       let upstream: Response;
@@ -215,6 +268,7 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
           finish(0, { error: "client disconnected" });
           return;
         }
+        markFailed();
         throw new HttpError(502, "api_error", `upstream request failed: ${(err as Error).message}`);
       }
 
@@ -257,9 +311,30 @@ export function createProxy(config: Config, deps: Deps = {}): http.Server {
         const usage = tracker.end();
         inputTokens = usage.inputTokens;
         outputTokens = usage.outputTokens;
-        limits.addTokens(inputTokens + outputTokens);
+        cacheReadTokens = usage.cacheReadTokens;
+        cacheWriteTokens = usage.cacheWriteTokens;
+        const tokens = inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens + outputTokens;
+        limits.addTokens(tokens);
         const price = config.prices.get(model)!;
-        limits.addSpend(job, (inputTokens * price.input + outputTokens * price.output) / 1e6);
+        const write1h = usage.cacheWrite1hTokens;
+        const computed =
+          (inputTokens * price.input +
+            usage.cacheReadTokens * price.cacheRead +
+            (usage.cacheWriteTokens - write1h) * price.cacheWrite +
+            write1h * price.cacheWrite1h +
+            outputTokens * price.output) /
+          1e6;
+        limits.addUsage(job, {
+          inputTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheWriteTokens: usage.cacheWriteTokens,
+          outputTokens,
+          chargedUsd: usage.costUsd,
+          computedUsd: computed,
+          hasUsage: tokens > 0 || upstream.status < 400,
+        });
+        // A failed request: an upstream 429 or 5xx, an error event in the stream, or a stream that broke (not a client leaving).
+        if (upstream.status === 429 || upstream.status >= 500 || tracker.streamError !== undefined || (error !== undefined && error !== "client disconnected")) markFailed();
       }
       const extra: Json = {};
       if (error) extra.error = error;

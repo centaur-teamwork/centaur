@@ -23,6 +23,8 @@ import { createRetrospectives } from "./retrospective.js";
 import { runPass } from "./pass.js";
 import type { PassContext } from "./pass.js";
 import { stepLabel } from "./entry.js";
+import { httpUsageSource } from "./run-usage.js";
+import type { UsageSource } from "./run-usage.js";
 
 export interface CliIo {
   stdout(line: string): void;
@@ -132,6 +134,17 @@ async function buildJobStarter(
   });
 }
 
+/** The AI proxy's usage figures for status comments; `undefined` when CENTAUR_AI_PROXY_URL is unset. */
+async function buildUsageSource(env: Readonly<Record<string, string | undefined>>, io: CliIo, secrets: string[], log: (line: string) => void): Promise<UsageSource | undefined> {
+  const url = env["CENTAUR_AI_PROXY_URL"]?.trim();
+  if (url === undefined || url === "") return undefined;
+  const file = env["CENTAUR_JOB_KEY_SECRET_FILE"];
+  if (file === undefined || file === "") throw new UserError("CENTAUR_JOB_KEY_SECRET_FILE is required when CENTAUR_AI_PROXY_URL is set.");
+  const jobKeySecret = Buffer.from(await io.readFile(file)).toString("utf8");
+  for (const s of [jobKeySecret, jobKeySecret.trim()]) if (s.length >= 8) secrets.push(s);
+  return httpUsageSource({ url, jobKeySecret: jobKeySecret.trim(), now: () => io.now(), log });
+}
+
 function addKeySecrets(secrets: string[], key: Uint8Array): void {
   const keyText = Buffer.from(key);
   for (const s of [keyText.toString("utf8"), keyText.toString("latin1"), keyText.toString("base64"), keyText.toString("hex")]) {
@@ -201,6 +214,7 @@ async function runCommand(
 
     const local = config !== undefined ? await loadConfigDir(config) : undefined;
     const makeJobs = await buildJobStarter(env, io, secrets, false);
+    const usage = await buildUsageSource(env, io, secrets, (l) => line({ msg: l }));
     const kubeApi = env["CENTAUR_KUBE_API"];
     const kube = io.createKube({ namespace: env["CENTAUR_NAMESPACE"] || "centaur", ...(kubeApi !== undefined && kubeApi !== "" ? { baseUrl: kubeApi } : {}) });
 
@@ -230,6 +244,7 @@ async function runCommand(
           agentLogin: env["CENTAUR_AGENT_LOGIN"]!,
           checks: { maxWait: c.settings.checks.max_wait, maxRounds: c.settings.checks.max_rounds },
           ...(jobs !== undefined ? { jobs } : {}),
+          ...(usage !== undefined ? { usage } : {}),
         },
         stepLabels: Object.keys(c.workflow.steps)
           .map((step) => stepLabel(step))
@@ -430,6 +445,7 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
     if (dry) client = dryRun(client, io.stdout);
 
     const jobs = (await buildJobStarter(env, io, secrets, dry))?.(loaded);
+    const usage = await buildUsageSource(env, io, secrets, (l) => io.stderr(l));
     const report = await runPass(
       client,
       {
@@ -442,6 +458,7 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
         agentLogin: agentLogin!,
         checks: { maxWait: settings.checks.max_wait, maxRounds: settings.checks.max_rounds },
         ...(jobs !== undefined ? { jobs } : {}),
+        ...(usage !== undefined ? { usage } : {}),
       },
       issue,
     );

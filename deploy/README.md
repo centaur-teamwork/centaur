@@ -14,9 +14,9 @@ Plain manifests, applied with the Kustomize built into kubectl. No Helm, no othe
 
 Network policies: everything is denied by default, both ways. Agent jobs (label `app.kubernetes.io/name: centaur-agent-job`)
 may reach only DNS, the AI proxy (8080) and the egress proxy (3128). Each proxy accepts traffic only from agent jobs on its
-port, and may reach only DNS and port 443 outside the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+port (the AI proxy also accepts the orchestrator on 8080, to serve each job's usage record), and may reach only DNS and port 443 outside the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
 `169.254.0.0/16`, `100.64.0.0/10`). The orchestrator accepts no connections. It may reach DNS, port 443 outside the same
-private ranges (GitHub), and the Kubernetes API server. The API server's service IP is private, so that rule is a single
+private ranges (GitHub), the AI proxy on 8080 (job usage for the status comment), and the Kubernetes API server. The API server's service IP is private, so that rule is a single
 `/32` on the API server's real address and port; you set it for your cluster (see below).
 
 Each agent job gets 1 GiB for `home`, 4 GiB for `work` and 2 GiB for `tmp` (a 200 MiB `/tmp` got jobs evicted in #22), with an

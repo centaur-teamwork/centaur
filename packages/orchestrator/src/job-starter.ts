@@ -8,6 +8,7 @@ import { jobCode } from "./job-code.js";
 import { KIND_LABEL, RETROSPECTIVE_KIND, createJobControl } from "./job-lifecycle.js";
 import type { JobControl } from "./job-lifecycle.js";
 import { jobName, jobResources } from "./job-resources.js";
+import { proxyJobId } from "./run-usage.js";
 import type { JobResources, JobTemplate, KubeObject } from "./job-resources.js";
 import type { KubeClient } from "./kube.js";
 import type { AgentRole } from "./role.js";
@@ -208,7 +209,7 @@ export function createJobStarter(opts: JobStarterOptions): JobStarter {
       const spendCents = Math.round(plan.spendUsd * 100);
       const expiresAt = Math.floor((now().getTime() + durationMs(plan.runTime) + KEY_GRACE_MS) / 1000);
       // The AI proxy's job ID must match `pi-...`; the job name without its `centaur-` prefix keeps it short enough.
-      const key = jobKey(opts.jobKeySecret, `pi-${name.slice("centaur-".length)}`, spendCents, expiresAt);
+      const key = jobKey(opts.jobKeySecret, proxyJobId(input.issue, input.step, input.round, handoff), spendCents, expiresAt);
       secrets.push(key);
 
       stage = "build the objects";
